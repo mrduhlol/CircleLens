@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">CircleLens</string>
+    <string name="setup_title">CircleLens</string>
+    <string name="setup_subtitle">Instant Circle-to-Search for Android 13+. Screenshots stay in RAM and never touch your Gallery.</string>
+    <string name="btn_set_assistant">1. Set as Digital Assistant</string>
+    <string name="btn_power_gesture">2. Map Power Button Long-Press</string>
+    <string name="status_ready">Ready — long-press the power button on any screen and circle to search.</string>
+    <string name="status_not_set">Not set as Default Digital Assistant yet.</string>
+    <string name="hint_circle">Circle anything to search</string>
+    <string name="error_no_lens">Google Lens / Google app not found.</string>
+</resources>

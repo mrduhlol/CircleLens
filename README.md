@@ -1,8 +1,14 @@
-# CircleToSearch (Android 13+)
+# CircleLens
 
-A lightweight, low-latency (~150–200ms) **Circle to Search** implementation for Android 13+ using Android's `VoiceInteractionService` (Digital Assistant API).
+A lightweight, low-latency (~150–200ms) **Circle to Search** app for Android 13+ powered by Android's `VoiceInteractionService` (Digital Assistant API).
 
-## How it works
-- **Trigger:** Long-press power button (mapped to Digital Assistant in Android Settings).
-- **Capture:** Receives the screen `Bitmap` directly in RAM via `VoiceInteractionSession.onHandleScreenshot()` — nothing is ever saved to your Gallery.
-- **Select & Search:** Draw a circle over anything on screen; on finger lift, the cropped region is sent to Google Lens via a private `cacheDir` `FileProvider` URI and the overlay immediately dismisses.
+## Features
+- **Instant trigger:** Long-press the power button (mapped to Digital Assistant in Android Settings).
+- **Zero gallery clutter:** Full-screen screenshot stays strictly in RAM (`onHandleScreenshot`). Only the cropped region is written to a single temporary file in the app's private `cacheDir` (invisible to Gallery/Photos) and deleted/overwritten automatically.
+- **Fast native overlay:** Lightweight Kotlin `Canvas` view—draw a circle around anything on screen, lift your finger, and it immediately opens Google Lens and dismisses itself.
+
+## Setup on Android 13+
+1. Build and install the APK (`./gradlew assembleDebug`).
+2. Open **CircleLens** and tap **Set as Digital Assistant** → choose **CircleLens**.
+3. In Android Settings → **System → Gestures → Press & hold power button**, select **Digital assistant**.
+4. Long-press the power button on any screen, circle what you want to search, and lift your finger.
