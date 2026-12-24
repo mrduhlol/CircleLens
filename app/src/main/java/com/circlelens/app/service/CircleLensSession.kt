@@ -7,16 +7,20 @@ import android.service.voice.VoiceInteractionSession
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.FrameLayout
 import com.circlelens.app.lens.LensLauncher
 import com.circlelens.app.ui.CircleOverlayView
+import com.circlelens.app.ui.LensBottomSheetView
 
 /**
- * Hosts the instant full-screen overlay when the user long-presses the power button.
+ * Hosts the instant full-screen overlay + slide-up/slide-down Lens bottom sheet.
  * Receives the screen Bitmap directly in RAM via onHandleScreenshot() — zero gallery saves.
  */
 class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
 
     private var overlayView: CircleOverlayView? = null
+    private var bottomSheetView: LensBottomSheetView? = null
+    private var lastCroppedBitmap: Bitmap? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -34,25 +38,56 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
     }
 
     override fun onCreateContentView(): View {
-        val view = CircleOverlayView(
+        val root = FrameLayout(context).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        val sheet = LensBottomSheetView(
+            context = context,
+            onDismissed = { windUp() },
+            onOpenExternal = { launchExternalLens() }
+        )
+
+        val overlay = CircleOverlayView(
             context = context,
             onCropReady = { cropped ->
-                LensLauncher.launch(context, cropped)
-                cropped.recycle()
-                windUp()
+                recycleLastCrop()
+                lastCroppedBitmap = cropped
+                sheet.showAndSearch(
+                    croppedBitmap = cropped,
+                    onFallbackExternal = { launchExternalLens() }
+                )
             },
-            onDismiss = {
-                windUp()
-            }
+            onDismiss = { windUp() }
         )
-        overlayView = view
-        return view
+
+        overlayView = overlay
+        bottomSheetView = sheet
+
+        root.addView(
+            overlay,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        root.addView(
+            sheet,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        return root
     }
 
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
-        // Clear any leftover temp file from a previous search
         LensLauncher.clearCache(context)
+        bottomSheetView?.resetImmediate()
     }
 
     override fun onHandleScreenshot(screenshot: Bitmap?) {
@@ -64,13 +99,42 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
         overlayView?.setScreenshot(screenshot)
     }
 
+    override fun onBackPressed() {
+        val sheet = bottomSheetView
+        if (sheet != null && sheet.handleBack()) {
+            return
+        }
+        windUp()
+    }
+
     override fun onHide() {
         super.onHide()
+        cleanupBitmaps()
+    }
+
+    private fun launchExternalLens() {
+        val bmp = lastCroppedBitmap
+        if (bmp != null && !bmp.isRecycled) {
+            LensLauncher.launch(context, bmp)
+        }
+        windUp()
+    }
+
+    private fun recycleLastCrop() {
+        lastCroppedBitmap?.let {
+            if (!it.isRecycled) it.recycle()
+        }
+        lastCroppedBitmap = null
+    }
+
+    private fun cleanupBitmaps() {
         overlayView?.clear()
+        bottomSheetView?.resetImmediate()
+        recycleLastCrop()
     }
 
     private fun windUp() {
-        overlayView?.clear()
+        cleanupBitmaps()
         finish()
     }
 }
