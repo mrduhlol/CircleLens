@@ -1,5 +1,6 @@
 package com.circlelens.app.lens
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -22,6 +23,17 @@ object LensLauncher {
     private const val PKG_GOOGLE_LENS = "com.google.ar.lens"
     private const val PKG_GOOGLE_APP = "com.google.android.googlequicksearchbox"
 
+    private val directLensComponents = listOf(
+        ComponentName(
+            PKG_GOOGLE_APP,
+            "com.google.android.apps.search.lens.LensShareEntryPointActivity"
+        ),
+        ComponentName(
+            PKG_GOOGLE_APP,
+            "com.google.android.apps.gsa.staticplugins.opa.lens.LensActivity"
+        )
+    )
+
     fun launch(context: Context, croppedBitmap: Bitmap) {
         val uri = writeTempCrop(context, croppedBitmap) ?: return
 
@@ -33,22 +45,43 @@ object LensLauncher {
             addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
 
-        val targetPackage = resolveTargetPackage(context)
+        // 1. Try direct Google Lens share activity first (fastest, skips any picker)
+        val pm = context.packageManager
+        for (component in directLensComponents) {
+            val directIntent = Intent(baseIntent).setComponent(component)
+            if (pm.resolveActivity(directIntent, 0) != null) {
+                context.grantUriPermission(
+                    component.packageName,
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+                try {
+                    context.startActivity(directIntent)
+                    return
+                } catch (_: Exception) {
+                    // Try next candidate
+                }
+            }
+        }
+
+        // 2. Fallback to package-scoped Google Lens / Google App
+        val targetPackage = resolveTargetPackage(pm)
         if (targetPackage != null) {
-            baseIntent.setPackage(targetPackage)
+            val pkgIntent = Intent(baseIntent).setPackage(targetPackage)
             context.grantUriPermission(
                 targetPackage,
                 uri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION
             )
             try {
-                context.startActivity(baseIntent)
+                context.startActivity(pkgIntent)
                 return
             } catch (_: Exception) {
-                // Fall through to chooser if direct launch fails
+                // Fall through to chooser
             }
         }
 
+        // 3. Final fallback: system chooser
         val chooser = Intent.createChooser(baseIntent, context.getString(R.string.app_name)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -91,8 +124,7 @@ object LensLauncher {
         }
     }
 
-    private fun resolveTargetPackage(context: Context): String? {
-        val pm = context.packageManager
+    private fun resolveTargetPackage(pm: PackageManager): String? {
         return when {
             isInstalled(pm, PKG_GOOGLE_LENS) -> PKG_GOOGLE_LENS
             isInstalled(pm, PKG_GOOGLE_APP) -> PKG_GOOGLE_APP
