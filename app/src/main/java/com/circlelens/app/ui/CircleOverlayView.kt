@@ -2,6 +2,7 @@ package com.circlelens.app.ui
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -17,8 +18,11 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Native Canvas overlay with a smooth Bezier Google/Gemini gradient stroke,
- * rounded spotlight cutout, haptic feedback, and safe Android 13 HARDWARE bitmap cropping.
+ * Polished Circle-to-Search overlay:
+ * - Soft Gemini-gradient edge glow when paused (no heavy dark scrim)
+ * - Silky Bezier stroke with real optical BlurMaskFilter glow + crisp thin white core
+ * - No jumping cutout box while drawing; clean Lens viewfinder brackets on selection
+ * - Safe Android 13 HARDWARE bitmap cropping
  */
 class CircleOverlayView(
     context: Context,
@@ -28,8 +32,8 @@ class CircleOverlayView(
 
     private var screenshot: Bitmap? = null
     private val strokePath = Path()
-    private val spotlightPath = Path()
     private var isDrawing = false
+    private var isFinalized = false
 
     private var lastX = 0f
     private var lastY = 0f
@@ -41,51 +45,66 @@ class CircleOverlayView(
     private val density = resources.displayMetrics.density
     private val minSelectionPx = 28f * density
     private val cropPaddingPx = 16f * density
-    private val spotlightCornerPx = 22f * density
-    private val closeRadiusPx = 20f * density
+    private val closeRadiusPx = 19f * density
 
-    // Google / Gemini signature gradient palette
     private val geminiColors = intArrayOf(
         Color.parseColor("#4285F4"), // Google Blue
         Color.parseColor("#9B72CB"), // Gemini Purple
-        Color.parseColor("#D96570"), // Gemini Coral/Red
-        Color.parseColor("#F4B400"), // Google Yellow
-        Color.parseColor("#34A853")  // Google Green
+        Color.parseColor("#D96570"), // Coral
+        Color.parseColor("#F4B400"), // Yellow
+        Color.parseColor("#34A853")  // Green
     )
 
+    // Very light tint so the screen stays bright and natural
     private val scrimPaint = Paint().apply {
-        color = Color.argb(105, 0, 0, 0)
+        color = Color.argb(45, 0, 0, 0)
         style = Paint.Style.FILL
     }
 
-    // Soft outer glow matching the Gemini gradient
-    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    // Subtle Gemini gradient glow around the screen border
+    private val edgeGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 9f * density
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-        alpha = 95
+        strokeWidth = 6f * density
+        maskFilter = BlurMaskFilter(12f * density, BlurMaskFilter.Blur.NORMAL)
     }
 
-    // Thin, crisp primary gradient line like built-in Circle to Search
+    // Soft optical outer halo for the finger trail
+    private val outerGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 10f * density
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        maskFilter = BlurMaskFilter(8f * density, BlurMaskFilter.Blur.NORMAL)
+    }
+
+    // Crisp thin Gemini-gradient stroke
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 3.2f * density
+        strokeWidth = 3f * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
 
-    // Subtle white inner core for extra crispness
+    // Bright white inner filament for that built-in Google Lens feel
     private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(170, 255, 255, 255)
+        color = Color.argb(230, 255, 255, 255)
         style = Paint.Style.STROKE
-        strokeWidth = 1.2f * density
+        strokeWidth = 1.4f * density
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+
+    // Clean white Lens viewfinder frame shown on finger lift
+    private val bracketPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = 3f * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
 
     private val hintBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(200, 24, 24, 28)
+        color = Color.argb(190, 20, 22, 26)
         style = Paint.Style.FILL
     }
 
@@ -98,15 +117,20 @@ class CircleOverlayView(
     private val closeCrossPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         style = Paint.Style.STROKE
-        strokeWidth = 2.2f * density
+        strokeWidth = 2f * density
         strokeCap = Paint.Cap.ROUND
     }
 
     private val hintText = context.getString(R.string.hint_circle)
     private val dstRect = RectF()
     private val hintRect = RectF()
-    private val spotlightRect = RectF()
+    private val selectionRect = RectF()
     private val closeBounds = RectF()
+
+    init {
+        // Software layer ensures BlurMaskFilter renders cleanly on all Android 13 GPUs
+        setLayerType(LAYER_TYPE_SOFTWARE, null)
+    }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
@@ -117,8 +141,9 @@ class CircleOverlayView(
                 null,
                 Shader.TileMode.CLAMP
             )
+            edgeGlowPaint.shader = shader
+            outerGlowPaint.shader = shader
             strokePaint.shader = shader
-            glowPaint.shader = shader
         }
     }
 
@@ -137,8 +162,8 @@ class CircleOverlayView(
 
     private fun resetStroke() {
         strokePath.reset()
-        spotlightPath.reset()
         isDrawing = false
+        isFinalized = false
         minX = Float.MAX_VALUE
         minY = Float.MAX_VALUE
         maxX = Float.MIN_VALUE
@@ -154,32 +179,25 @@ class CircleOverlayView(
             canvas.drawBitmap(bmp, null, dstRect, null)
         }
 
-        // Rounded spotlight cutout: bright inside circled area, dimmed outside
-        if (!strokePath.isEmpty && maxX > minX && maxY > minY) {
-            spotlightRect.set(
-                max(0f, minX - cropPaddingPx),
-                max(0f, minY - cropPaddingPx),
-                min(width.toFloat(), maxX + cropPaddingPx),
-                min(height.toFloat(), maxY + cropPaddingPx)
-            )
-            spotlightPath.reset()
-            spotlightPath.addRoundRect(
-                spotlightRect,
-                spotlightCornerPx,
-                spotlightCornerPx,
-                Path.Direction.CW
-            )
+        // Light scrim + subtle Gemini edge glow
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), scrimPaint)
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), edgeGlowPaint)
 
-            val saveCount = canvas.save()
-            canvas.clipOutPath(spotlightPath)
-            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), scrimPaint)
-            canvas.restoreToCount(saveCount)
-
-            canvas.drawPath(strokePath, glowPaint)
+        if (!strokePath.isEmpty) {
+            canvas.drawPath(strokePath, outerGlowPaint)
             canvas.drawPath(strokePath, strokePaint)
             canvas.drawPath(strokePath, corePaint)
+
+            if (isFinalized && maxX > minX && maxY > minY) {
+                selectionRect.set(
+                    max(0f, minX - cropPaddingPx),
+                    max(0f, minY - cropPaddingPx),
+                    min(width.toFloat(), maxX + cropPaddingPx),
+                    min(height.toFloat(), maxY + cropPaddingPx)
+                )
+                canvas.drawRoundRect(selectionRect, 16f * density, 16f * density, bracketPaint)
+            }
         } else {
-            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), scrimPaint)
             drawHintPill(canvas)
         }
 
@@ -191,7 +209,7 @@ class CircleOverlayView(
         val padH = 18f * density
         val padV = 10f * density
         val cx = width / 2f
-        val top = 56f * density
+        val top = height - 96f * density
         val pillHeight = hintTextPaint.textSize + padV * 2f
 
         hintRect.set(
@@ -206,8 +224,8 @@ class CircleOverlayView(
     }
 
     private fun drawCloseButton(canvas: Canvas) {
-        val cx = width - 36f * density
-        val cy = 74f * density
+        val cx = width - 34f * density
+        val cy = 68f * density
         closeBounds.set(
             cx - closeRadiusPx,
             cy - closeRadiusPx,
@@ -215,7 +233,7 @@ class CircleOverlayView(
             cy + closeRadiusPx
         )
         canvas.drawCircle(cx, cy, closeRadiusPx, hintBgPaint)
-        val arm = 6.5f * density
+        val arm = 6f * density
         canvas.drawLine(cx - arm, cy - arm, cx + arm, cy + arm, closeCrossPaint)
         canvas.drawLine(cx + arm, cy - arm, cx - arm, cy + arm, closeCrossPaint)
     }
@@ -242,7 +260,6 @@ class CircleOverlayView(
 
             MotionEvent.ACTION_MOVE -> {
                 if (isDrawing) {
-                    // Smooth quadratic Bezier interpolation (no jagged polygonal lines)
                     val midX = (lastX + x) / 2f
                     val midY = (lastY + y) / 2f
                     strokePath.quadTo(lastX, lastY, midX, midY)
@@ -266,6 +283,9 @@ class CircleOverlayView(
                     onDismiss()
                     return true
                 }
+
+                isFinalized = true
+                invalidate()
 
                 val cropped = cropSelection()
                 if (cropped != null) {
