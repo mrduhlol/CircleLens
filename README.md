@@ -1,5 +1,7 @@
 # CircleLens
 
+[![Download APK](https://img.shields.io/badge/Download-CircleLens%20APK-1A73E8?style=for-the-badge&logo=android&logoColor=white)](https://github.com/mrduhlol/CircleLens/releases/latest)
+
 A lightweight, low-latency (~150–200ms) **Circle to Search** app for Android 13+ powered by Android's `VoiceInteractionService` (Digital Assistant API).
 
 ## Features
