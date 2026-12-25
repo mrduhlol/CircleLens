@@ -1,6 +1,7 @@
 package com.circlelens.app.update
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Handler
@@ -29,15 +30,33 @@ object AppUpdater {
     private const val LATEST_RELEASE_API =
         "https://api.github.com/repos/mrduhlol/CircleLens/releases/latest"
     private const val APK_NAME = "CircleLens.apk"
+    private const val UPDATE_DIR = "update"
 
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    fun getCurrentVersionName(activity: Activity): String {
+    fun getCurrentVersionName(context: Context): String {
         return try {
-            activity.packageManager.getPackageInfo(activity.packageName, 0).versionName ?: "1.0.0"
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0.0"
         } catch (_: Exception) {
             "1.0.0"
+        }
+    }
+
+    fun clearStaleUpdates(context: Context) {
+        executor.execute {
+            val dir = File(context.cacheDir, UPDATE_DIR)
+            if (dir.exists()) {
+                dir.listFiles()?.forEach { it.delete() }
+            }
+        }
+    }
+
+    private fun postIfAlive(activity: Activity, block: () -> Unit) {
+        mainHandler.post {
+            if (!activity.isFinishing && !activity.isDestroyed) {
+                block()
+            }
         }
     }
 
@@ -60,7 +79,8 @@ object AppUpdater {
                 }
 
                 if (conn.responseCode != 200) {
-                    mainHandler.post { onError("GitHub returned HTTP ${conn.responseCode}") }
+                    val code = conn.responseCode
+                    postIfAlive(activity) { onError("GitHub returned HTTP $code") }
                     return@execute
                 }
 
@@ -70,9 +90,7 @@ object AppUpdater {
                 val tagName = json.optString("tag_name", "")
                 val notes = json.optString("body", "New version available.")
 
-                val remoteVersion = extractSemver(releaseName)
-                    ?: extractSemver(tagName)
-                    ?: extractSemver(notes)
+                val remoteVersion = extractSemver(tagName) ?: extractSemver(releaseName)
 
                 val assets = json.optJSONArray("assets")
                 var apkUrl: String? = null
@@ -87,18 +105,18 @@ object AppUpdater {
                 }
 
                 if (apkUrl.isNullOrBlank()) {
-                    mainHandler.post { onError("No APK found in latest release.") }
+                    postIfAlive(activity) { onError("No APK found in latest release.") }
                     return@execute
                 }
 
                 if (remoteVersion != null && isNewerVersion(remoteVersion, currentVersion)) {
                     val info = UpdateInfo(remoteVersion, apkUrl, notes)
-                    mainHandler.post { onUpdateAvailable(info) }
+                    postIfAlive(activity) { onUpdateAvailable(info) }
                 } else {
-                    mainHandler.post { onUpToDate() }
+                    postIfAlive(activity) { onUpToDate() }
                 }
             } catch (e: Exception) {
-                mainHandler.post { onError(e.message ?: "Network error") }
+                postIfAlive(activity) { onError(e.message ?: "Network error") }
             } finally {
                 conn?.disconnect()
             }
@@ -109,6 +127,7 @@ object AppUpdater {
         activity: Activity,
         info: UpdateInfo,
         onProgress: (Int) -> Unit,
+        onPermissionRequired: () -> Unit = {},
         onError: (String) -> Unit
     ) {
         if (!activity.packageManager.canRequestPackageInstalls()) {
@@ -117,6 +136,7 @@ object AppUpdater {
                 "Allow CircleLens to install updates, then tap Update again.",
                 Toast.LENGTH_LONG
             ).show()
+            onPermissionRequired()
             val permIntent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 Uri.parse("package:${activity.packageName}")
@@ -128,7 +148,7 @@ object AppUpdater {
         executor.execute {
             var conn: HttpURLConnection? = null
             try {
-                val updateDir = File(activity.cacheDir, "update").apply {
+                val updateDir = File(activity.cacheDir, UPDATE_DIR).apply {
                     if (!exists()) mkdirs()
                 }
                 val apkFile = File(updateDir, APK_NAME)
@@ -143,6 +163,7 @@ object AppUpdater {
 
                 val total = conn.contentLengthLong
                 var downloaded = 0L
+                var lastPct = -1
 
                 conn.inputStream.use { input ->
                     FileOutputStream(apkFile).use { output ->
@@ -154,7 +175,10 @@ object AppUpdater {
                             downloaded += read
                             if (total > 0) {
                                 val pct = ((downloaded * 100) / total).toInt().coerceIn(0, 100)
-                                mainHandler.post { onProgress(pct) }
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    postIfAlive(activity) { onProgress(pct) }
+                                }
                             }
                         }
                         output.flush()
@@ -173,11 +197,11 @@ object AppUpdater {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
 
-                mainHandler.post {
+                postIfAlive(activity) {
                     activity.startActivity(installIntent)
                 }
             } catch (e: Exception) {
-                mainHandler.post { onError(e.message ?: "Download failed") }
+                postIfAlive(activity) { onError(e.message ?: "Download failed") }
             } finally {
                 conn?.disconnect()
             }
