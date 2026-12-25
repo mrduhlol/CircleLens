@@ -1,5 +1,6 @@
 package com.circlelens.app.lens
 
+import android.content.ClipData
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -13,8 +14,8 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Hands off a cropped RAM Bitmap to Google Lens using a single reusable file
- * inside the app's private cacheDir (never visible to Gallery or MediaStore).
+ * Hands off a cropped RAM Bitmap to Google Lens (or the system share sheet) using a single
+ * reusable file inside the app's private cacheDir (never visible to Gallery or MediaStore).
  */
 object LensLauncher {
 
@@ -22,6 +23,11 @@ object LensLauncher {
     private const val QUERY_FILE = "query.jpg"
     private const val PKG_GOOGLE_LENS = "com.google.ar.lens"
     private const val PKG_GOOGLE_APP = "com.google.android.googlequicksearchbox"
+
+    private const val PREFS_NAME = "circlelens_prefs"
+    private const val KEY_TARGET_MODE = "target_mode"
+    const val TARGET_GOOGLE_LENS = "lens"
+    const val TARGET_SHARE_SHEET = "chooser"
 
     private val directLensComponents = listOf(
         ComponentName(
@@ -34,15 +40,41 @@ object LensLauncher {
         )
     )
 
+    fun getTargetMode(context: Context): String {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_TARGET_MODE, TARGET_GOOGLE_LENS) ?: TARGET_GOOGLE_LENS
+    }
+
+    fun setTargetMode(context: Context, mode: String) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_TARGET_MODE, mode)
+            .apply()
+    }
+
+    fun isGoogleLensAvailable(context: Context): Boolean {
+        val pm = context.packageManager
+        return isInstalled(pm, PKG_GOOGLE_LENS) || isInstalled(pm, PKG_GOOGLE_APP)
+    }
+
     fun launch(context: Context, croppedBitmap: Bitmap) {
         val uri = writeTempCrop(context, croppedBitmap) ?: return
+        launchUri(context, uri)
+    }
 
+    fun launchUri(context: Context, uri: Uri) {
         val baseIntent = Intent(Intent.ACTION_SEND).apply {
             type = "image/jpeg"
             putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newRawUri("", uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+
+        if (getTargetMode(context) == TARGET_SHARE_SHEET) {
+            launchChooser(context, baseIntent)
+            return
         }
 
         // 1. Try direct Google Lens share activity first (fastest, skips any picker)
@@ -82,6 +114,10 @@ object LensLauncher {
         }
 
         // 3. Final fallback: system chooser
+        launchChooser(context, baseIntent)
+    }
+
+    private fun launchChooser(context: Context, baseIntent: Intent) {
         val chooser = Intent.createChooser(baseIntent, context.getString(R.string.app_name)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -100,7 +136,7 @@ object LensLauncher {
         }
     }
 
-    private fun writeTempCrop(context: Context, bitmap: Bitmap): Uri? {
+    fun writeTempCrop(context: Context, bitmap: Bitmap): Uri? {
         return try {
             val dir = File(context.cacheDir, LENS_DIR).apply {
                 if (!exists()) mkdirs()
