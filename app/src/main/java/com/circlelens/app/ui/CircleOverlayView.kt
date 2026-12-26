@@ -1,6 +1,7 @@
 package com.circlelens.app.ui
 
 import android.animation.ValueAnimator
+import android.app.assist.AssistStructure
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BlurMaskFilter
@@ -40,6 +41,7 @@ class CircleOverlayView(
 
     private var screenshot: Bitmap? = null
     private var ownsScreenshotCopy = false
+    private var assistCandidates: List<TapObjectDetector.Candidate> = emptyList()
 
     private val strokePath = Path()
     private val bracketPath = Path()
@@ -216,10 +218,17 @@ class CircleOverlayView(
         invalidate()
     }
 
+    fun setAssistStructure(structure: AssistStructure?) {
+        val w = if (width > 0) width else resources.displayMetrics.widthPixels
+        val h = if (height > 0) height else resources.displayMetrics.heightPixels
+        assistCandidates = TapObjectDetector.extractCandidates(structure, w, h)
+    }
+
     fun clear() {
         stopAnimations()
         recycleOwnedScreenshot()
         screenshot = null
+        assistCandidates = emptyList()
         resetStroke()
         invalidate()
     }
@@ -286,6 +295,7 @@ class CircleOverlayView(
 
     private fun resetStroke() {
         strokePath.reset()
+        selectionRect.setEmpty()
         isDrawing = false
         isFinalized = false
         activePointerId = MotionEvent.INVALID_POINTER_ID
@@ -321,16 +331,10 @@ class CircleOverlayView(
             canvas.drawPath(strokePath, outerGlowPaint)
             canvas.drawPath(strokePath, strokePaint)
             canvas.drawPath(strokePath, corePaint)
+        }
 
-            if (isFinalized && maxX > minX && maxY > minY) {
-                selectionRect.set(
-                    max(0f, minX - cropPaddingPx),
-                    max(0f, minY - cropPaddingPx),
-                    min(width.toFloat(), maxX + cropPaddingPx),
-                    min(height.toFloat(), maxY + cropPaddingPx)
-                )
-                drawCornerBrackets(canvas, selectionRect)
-            }
+        if (isFinalized && !selectionRect.isEmpty) {
+            drawCornerBrackets(canvas, selectionRect)
         }
 
         if (hintAlpha > 0.01f) {
@@ -504,17 +508,44 @@ class CircleOverlayView(
         val selW = maxX - minX
         val selH = maxY - minY
         if (selW < minSelectionPx || selH < minSelectionPx) {
-            // Forgiving tap-to-retry: reset stroke instead of dismissing
+            // Tap-to-select: detect the full image/object at the tapped point
+            val detected = TapObjectDetector.detectAt(
+                tapX = x,
+                tapY = y,
+                viewW = width,
+                viewH = height,
+                bitmap = screenshot,
+                candidates = assistCandidates
+            )
+            if (detected != null) {
+                strokePath.reset()
+                selectionRect.set(detected)
+                isFinalized = true
+                invalidate()
+
+                val cropped = cropRect(detected)
+                if (cropped != null) {
+                    performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                    onCropReady(cropped)
+                    return
+                }
+            }
             resetStroke()
             hintAlpha = 1f
             invalidate()
             return
         }
 
+        selectionRect.set(
+            max(0f, minX - cropPaddingPx),
+            max(0f, minY - cropPaddingPx),
+            min(width.toFloat(), maxX + cropPaddingPx),
+            min(height.toFloat(), maxY + cropPaddingPx)
+        )
         isFinalized = true
         invalidate()
 
-        val cropped = cropSelection()
+        val cropped = cropRect(selectionRect)
         if (cropped != null) {
             performHapticFeedback(HapticFeedbackConstants.CONFIRM)
             onCropReady(cropped)
@@ -549,17 +580,17 @@ class CircleOverlayView(
         if (y > maxY) maxY = y
     }
 
-    private fun cropSelection(): Bitmap? {
+    private fun cropRect(rect: RectF): Bitmap? {
         val bmp = screenshot ?: return null
         if (bmp.isRecycled || width <= 0 || height <= 0) return null
 
         val scaleX = bmp.width.toFloat() / width.toFloat()
         val scaleY = bmp.height.toFloat() / height.toFloat()
 
-        val left = max(0, ((minX - cropPaddingPx) * scaleX).toInt())
-        val top = max(0, ((minY - cropPaddingPx) * scaleY).toInt())
-        val right = min(bmp.width, ((maxX + cropPaddingPx) * scaleX).toInt())
-        val bottom = min(bmp.height, ((maxY + cropPaddingPx) * scaleY).toInt())
+        val left = max(0, (rect.left * scaleX).toInt())
+        val top = max(0, (rect.top * scaleY).toInt())
+        val right = min(bmp.width, (rect.right * scaleX).toInt())
+        val bottom = min(bmp.height, (rect.bottom * scaleY).toInt())
 
         val cropW = right - left
         val cropH = bottom - top
