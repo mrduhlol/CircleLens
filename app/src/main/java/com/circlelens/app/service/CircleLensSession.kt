@@ -12,7 +12,7 @@ import android.view.WindowManager
 import android.widget.Toast
 import com.circlelens.app.R
 import com.circlelens.app.lens.LensLauncher
-import com.circlelens.app.ui.CircleOverlayView
+import com.circlelens.app.ui.CircleOverlayContainer
 import java.util.concurrent.Executors
 
 /**
@@ -22,7 +22,7 @@ import java.util.concurrent.Executors
  */
 class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
 
-    private var overlayView: CircleOverlayView? = null
+    private var overlayView: CircleOverlayContainer? = null
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -42,21 +42,24 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
     }
 
     override fun onCreateContentView(): View {
-        val view = CircleOverlayView(
+        val view = CircleOverlayContainer(
             context = context,
             onCropReady = { cropped ->
+                val startMs = android.os.SystemClock.elapsedRealtime()
                 ioExecutor.execute {
                     val uri = try {
                         LensLauncher.writeTempCrop(context, cropped)
                     } finally {
                         if (!cropped.isRecycled) cropped.recycle()
                     }
-                    mainHandler.post {
+                    val elapsed = android.os.SystemClock.elapsedRealtime() - startMs
+                    val delay = (130L - elapsed).coerceAtLeast(0L)
+                    mainHandler.postDelayed({
                         if (uri != null) {
                             LensLauncher.launchUri(context, uri)
                         }
                         windUp()
-                    }
+                    }, delay)
                 }
             },
             onDismiss = {
