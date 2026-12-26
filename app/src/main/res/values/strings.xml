@@ -9,7 +9,7 @@
     <string name="status_active">●  Active — long-press power or use Quick Settings tile</string>
     <string name="status_setup_needed">●  Setup needed — select CircleLens as Assistant</string>
     <string name="status_no_lens">⚠  Google Lens / Google app not detected (will use Share Sheet)</string>
-    <string name="hint_circle">Circle anything to search</string>
+    <string name="hint_circle">Circle or tap anything</string>
     <string name="action_full_screen">Full screen</string>
     <string name="error_no_lens">Google Lens / Google app not found.</string>
     <string name="error_secure_screen">Screen capture is blocked by this app.</string>
