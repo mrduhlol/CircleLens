@@ -72,6 +72,11 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
         LensLauncher.clearCache(context)
     }
 
+    override fun onHandleAssist(state: AssistState) {
+        super.onHandleAssist(state)
+        overlayView?.setAssistStructure(state.assistStructure)
+    }
+
     override fun onHandleScreenshot(screenshot: Bitmap?) {
         super.onHandleScreenshot(screenshot)
         if (screenshot == null) {
