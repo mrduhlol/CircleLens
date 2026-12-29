@@ -22,7 +22,7 @@
 
         <activity
             android:name=".MainActivity"
-            android:exported="true" />
+            android:exported="false" />
 
         <!-- Default launcher icon: Sapphire / Amber macro iris -->
         <activity-alias

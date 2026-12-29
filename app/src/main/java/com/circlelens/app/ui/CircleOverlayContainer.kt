@@ -30,7 +30,7 @@ import kotlin.math.max
  */
 class CircleOverlayContainer(
     context: Context,
-    onCropReady: (Bitmap) -> Unit,
+    onSelectionReady: (SelectionRequest) -> Unit,
     private val onDismiss: () -> Unit
 ) : FrameLayout(context) {
 
@@ -44,7 +44,7 @@ class CircleOverlayContainer(
 
         overlayView = CircleOverlayView(
             context = context,
-            onCropReady = onCropReady,
+            onSelectionReady = onSelectionReady,
             onDismiss = onDismiss,
             onDrawingStarted = { hideDock() },
             onDrawingCancelled = { showDock(animated = true) }
@@ -75,9 +75,9 @@ class CircleOverlayContainer(
         }
         addView(
             closeButton,
-            LayoutParams(px(40), px(40), Gravity.TOP or Gravity.END).apply {
+            LayoutParams(px(48), px(48), Gravity.TOP or Gravity.END).apply {
                 topMargin = px(44)
-                marginEnd = px(18)
+                marginEnd = px(14)
             }
         )
 
@@ -229,28 +229,39 @@ class CircleOverlayContainer(
                 .setInterpolator(DecelerateInterpolator())
                 .start()
 
-            closeButton.alpha = 0f
-            closeButton.animate()
-                .alpha(1f)
-                .setDuration(160L)
-                .setInterpolator(DecelerateInterpolator())
-                .start()
+            if (closeButton.visibility != View.VISIBLE || closeButton.alpha < 0.99f) {
+                closeButton.alpha = 0f
+                closeButton.visibility = View.VISIBLE
+                closeButton.animate()
+                    .alpha(1f)
+                    .setDuration(160L)
+                    .setInterpolator(DecelerateInterpolator())
+                    .start()
+            }
         } else {
             bottomDock.alpha = 1f
             bottomDock.translationY = 0f
             bottomDock.visibility = View.VISIBLE
             closeButton.alpha = 1f
+            closeButton.visibility = View.VISIBLE
         }
     }
 
     private fun hideDock() {
         bottomDock.animate().cancel()
+        closeButton.animate().cancel()
         bottomDock.animate()
             .alpha(0f)
             .translationY(10f * density)
             .setDuration(110L)
             .setInterpolator(DecelerateInterpolator())
             .withEndAction { bottomDock.visibility = View.INVISIBLE }
+            .start()
+        closeButton.animate()
+            .alpha(0f)
+            .setDuration(110L)
+            .setInterpolator(DecelerateInterpolator())
+            .withEndAction { closeButton.visibility = View.INVISIBLE }
             .start()
     }
 

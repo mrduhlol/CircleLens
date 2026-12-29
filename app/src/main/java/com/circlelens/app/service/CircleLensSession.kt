@@ -2,6 +2,7 @@ package com.circlelens.app.service
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.RectF
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -13,18 +14,25 @@ import android.widget.Toast
 import com.circlelens.app.R
 import com.circlelens.app.lens.LensLauncher
 import com.circlelens.app.ui.CircleOverlayContainer
+import com.circlelens.app.ui.SelectionRequest
+import com.circlelens.app.ui.TapObjectDetector
 import java.util.concurrent.Executors
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Hosts the instant full-screen overlay when the user long-presses the power button.
- * Compresses the cropped RAM Bitmap off the main thread, hands off to native Google Lens,
- * and calls finish() so the notification panel is never blocked and Back returns to the prior app.
+ * Performs ALL HARDWARE bitmap copying, tap-border scanning, cropping, JPEG encoding,
+ * and PackageManager intent resolution off the main thread on ioExecutor.
  */
 class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
 
     private var overlayView: CircleOverlayContainer? = null
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var isDestroyed = false
 
     override fun onCreate() {
         super.onCreate()
@@ -44,19 +52,15 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
     override fun onCreateContentView(): View {
         val view = CircleOverlayContainer(
             context = context,
-            onCropReady = { cropped ->
+            onSelectionReady = { request ->
+                if (isDestroyed || ioExecutor.isShutdown) return@CircleOverlayContainer
                 ioExecutor.execute {
-                    val uri = try {
-                        LensLauncher.writeTempCrop(context, cropped)
-                    } finally {
-                        if (!cropped.isRecycled) cropped.recycle()
-                    }
+                    val launchIntent = processSelectionOffThread(request)
                     mainHandler.post {
-                        if (uri != null) {
-                            LensLauncher.launchUri(context, uri) { intent, opts ->
+                        if (isDestroyed) return@post
+                        if (launchIntent != null) {
+                            LensLauncher.launchResolvedIntent(context, launchIntent) { intent, opts ->
                                 try {
-                                    // Launch in the assistant stack on top of the current app
-                                    // to avoid recents/app-switch transitions on dismiss.
                                     startAssistantActivity(intent, opts ?: Bundle.EMPTY)
                                 } catch (_: Exception) {
                                     context.startActivity(intent, opts)
@@ -75,9 +79,52 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
         return view
     }
 
+    private fun processSelectionOffThread(req: SelectionRequest): android.content.Intent? {
+        val rawBmp = req.screenshot
+        if (rawBmp.isRecycled || req.viewWidth <= 0 || req.viewHeight <= 0) return null
+
+        val isHardware = rawBmp.config == Bitmap.Config.HARDWARE
+        val softwareBmp = if (isHardware) {
+            rawBmp.copy(Bitmap.Config.ARGB_8888, false) ?: return null
+        } else {
+            rawBmp
+        }
+
+        var cropped: Bitmap? = null
+        return try {
+            val rect: RectF = req.rect ?: TapObjectDetector.detectAt(
+                tapX = req.tapX,
+                tapY = req.tapY,
+                viewW = req.viewWidth,
+                viewH = req.viewHeight,
+                bitmap = softwareBmp,
+                candidates = emptyList()
+            ) ?: return null
+
+            val scaleX = softwareBmp.width.toFloat() / req.viewWidth.toFloat()
+            val scaleY = softwareBmp.height.toFloat() / req.viewHeight.toFloat()
+
+            val left = max(0, (rect.left * scaleX).toInt())
+            val top = max(0, (rect.top * scaleY).toInt())
+            val right = min(softwareBmp.width, (rect.right * scaleX).toInt())
+            val bottom = min(softwareBmp.height, (rect.bottom * scaleY).toInt())
+
+            val cropW = right - left
+            val cropH = bottom - top
+            if (cropW <= 4 || cropH <= 4) return null
+
+            cropped = Bitmap.createBitmap(softwareBmp, left, top, cropW, cropH)
+            val uri = LensLauncher.writeTempCrop(context, cropped) ?: return null
+            LensLauncher.resolveLaunchIntent(context, uri)
+        } finally {
+            cropped?.let { if (!it.isRecycled) it.recycle() }
+            if (isHardware && !softwareBmp.isRecycled) softwareBmp.recycle()
+        }
+    }
+
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
-        LensLauncher.clearCache(context)
+        // Never block main thread with disk I/O during overlay launch
     }
 
     override fun onHandleAssist(state: AssistState) {
@@ -105,6 +152,8 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
     }
 
     override fun onDestroy() {
+        isDestroyed = true
+        mainHandler.removeCallbacksAndMessages(null)
         ioExecutor.shutdown()
         super.onDestroy()
     }

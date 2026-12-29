@@ -66,20 +66,10 @@ object LensLauncher {
         launchUri(context, uri)
     }
 
-    fun launchUri(
-        context: Context,
-        uri: Uri,
-        activityStarter: ((Intent, Bundle?) -> Unit)? = null
-    ) {
-        val noAnimOpts = ActivityOptions.makeCustomAnimation(context, 0, 0).toBundle()
-        val startFn: (Intent) -> Unit = { intent ->
-            if (activityStarter != null) {
-                activityStarter(intent, noAnimOpts)
-            } else {
-                context.startActivity(intent, noAnimOpts)
-            }
-        }
-
+    /**
+     * Resolves the best target Intent off the main thread (avoids PackageManager IPC on UI thread).
+     */
+    fun resolveLaunchIntent(context: Context, uri: Uri): Intent {
         val baseIntent = Intent(Intent.ACTION_SEND).apply {
             type = "image/jpeg"
             putExtra(Intent.EXTRA_STREAM, uri)
@@ -91,11 +81,9 @@ object LensLauncher {
         }
 
         if (getTargetMode(context) == TARGET_SHARE_SHEET) {
-            launchChooser(context, baseIntent, startFn)
-            return
+            return buildChooserIntent(context, baseIntent)
         }
 
-        // 1. Try direct Google Lens share activity first (fastest, skips any picker)
         val pm = context.packageManager
         for (component in directLensComponents) {
             val directIntent = Intent(baseIntent).setComponent(component)
@@ -105,16 +93,10 @@ object LensLauncher {
                     uri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
-                try {
-                    startFn(directIntent)
-                    return
-                } catch (_: Exception) {
-                    // Try next candidate
-                }
+                return directIntent
             }
         }
 
-        // 2. Fallback to package-scoped Google Lens / Google App
         val targetPackage = resolveTargetPackage(pm)
         if (targetPackage != null) {
             val pkgIntent = Intent(baseIntent).setPackage(targetPackage)
@@ -123,34 +105,44 @@ object LensLauncher {
                 uri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION
             )
-            try {
-                startFn(pkgIntent)
-                return
-            } catch (_: Exception) {
-                // Fall through to chooser
-            }
+            return pkgIntent
         }
 
-        // 3. Final fallback: system chooser
-        launchChooser(context, baseIntent, startFn)
+        return buildChooserIntent(context, baseIntent)
     }
 
-    private fun launchChooser(
-        context: Context,
-        baseIntent: Intent,
-        startFn: (Intent) -> Unit
-    ) {
-        val chooser = Intent.createChooser(baseIntent, context.getString(R.string.app_name)).apply {
+    private fun buildChooserIntent(context: Context, baseIntent: Intent): Intent {
+        return Intent.createChooser(baseIntent, context.getString(R.string.app_name)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             addFlags(Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
             addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
+    }
+
+    fun launchResolvedIntent(
+        context: Context,
+        intent: Intent,
+        activityStarter: ((Intent, Bundle?) -> Unit)? = null
+    ) {
+        val noAnimOpts = ActivityOptions.makeCustomAnimation(context, 0, 0).toBundle()
         try {
-            startFn(chooser)
+            if (activityStarter != null) {
+                activityStarter(intent, noAnimOpts)
+            } else {
+                context.startActivity(intent, noAnimOpts)
+            }
         } catch (_: Exception) {
             Toast.makeText(context, R.string.error_no_lens, Toast.LENGTH_SHORT).show()
         }
+    }
+
+    fun launchUri(
+        context: Context,
+        uri: Uri,
+        activityStarter: ((Intent, Bundle?) -> Unit)? = null
+    ) {
+        launchResolvedIntent(context, resolveLaunchIntent(context, uri), activityStarter)
     }
 
     fun clearCache(context: Context) {
@@ -188,10 +180,12 @@ object LensLauncher {
                 bitmap
             }
             val file = File(dir, QUERY_FILE)
-            FileOutputStream(file).use { out ->
-                toEncode.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+            val ok = FileOutputStream(file).use { out ->
+                val compressed = toEncode.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
                 out.flush()
+                compressed
             }
+            if (!ok) return null
             FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",

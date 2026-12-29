@@ -60,4 +60,9 @@ class CircleLensTileService : TileService() {
             CircleLensVoiceInteractionService.triggerSession()
         }, 350L)
     }
+
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        super.onDestroy()
+    }
 }

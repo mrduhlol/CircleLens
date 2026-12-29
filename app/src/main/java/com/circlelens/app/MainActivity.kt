@@ -3,9 +3,11 @@ package com.circlelens.app
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -91,20 +93,25 @@ class MainActivity : AppCompatActivity() {
             )
         )
 
+        val settingsBg = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor("#1C2028"))
+        }
         val settingsBtn = ImageButton(this).apply {
             setImageResource(R.drawable.ic_settings)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(px(10), px(10), px(10), px(10))
+            setPadding(px(12), px(12), px(12), px(12))
             contentDescription = "Settings"
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#1C2028"))
-            }
+            background = RippleDrawable(
+                ColorStateList.valueOf(Color.parseColor("#33FFFFFF")),
+                settingsBg,
+                null
+            )
             setOnClickListener { showSettingsMenu(it) }
         }
         topRow.addView(
             settingsBtn,
-            FrameLayout.LayoutParams(px(40), px(40), Gravity.END or Gravity.CENTER_VERTICAL)
+            FrameLayout.LayoutParams(px(48), px(48), Gravity.END or Gravity.CENTER_VERTICAL)
         )
 
         root.addView(topRow)
@@ -190,7 +197,15 @@ class MainActivity : AppCompatActivity() {
                 body = "Allows instant RAM-only screen capture with zero Gallery saves and ~150ms launch.",
                 buttonText = getString(R.string.btn_set_assistant)
             ) {
-                startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
+                try {
+                    startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
+                } catch (_: Exception) {
+                    try {
+                        startActivity(Intent(Settings.ACTION_SETTINGS))
+                    } catch (_: Exception) {
+                        Toast.makeText(this, "Open Android Settings → Default apps → Digital assistant.", Toast.LENGTH_LONG).show()
+                    }
+                }
             }
         )
 
@@ -287,35 +302,77 @@ class MainActivity : AppCompatActivity() {
         val isEmeraldActive = packageManager.getComponentEnabledSetting(emeraldAlias) ==
             PackageManager.COMPONENT_ENABLED_STATE_ENABLED
 
-        val options = arrayOf(
-            "Sapphire / Amber Iris",
-            "Emerald / Molten Gold Iris"
-        )
-        AlertDialog.Builder(this)
-            .setTitle("App Icon")
-            .setSingleChoiceItems(options, if (isEmeraldActive) 1 else 0) { dialog, which ->
-                val enableEmerald = (which == 1)
-                packageManager.setComponentEnabledSetting(
-                    sapphireAlias,
-                    if (enableEmerald) PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-                    else PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                    PackageManager.DONT_KILL_APP
-                )
-                packageManager.setComponentEnabledSetting(
-                    emeraldAlias,
-                    if (enableEmerald) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-                    else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                    PackageManager.DONT_KILL_APP
-                )
-                Toast.makeText(
-                    this,
-                    "App icon updated — your launcher will refresh shortly.",
-                    Toast.LENGTH_SHORT
-                ).show()
-                dialog.dismiss()
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(px(20), px(16), px(20), px(8))
+        }
+
+        lateinit var dialog: AlertDialog
+
+        fun buildOption(drawableRes: Int, label: String, selected: Boolean, enableEmerald: Boolean): LinearLayout {
+            return LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(px(14), px(14), px(14), px(14))
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#1C2028"))
+                    cornerRadius = 16f * dp
+                    setStroke(
+                        px(if (selected) 2 else 1),
+                        Color.parseColor(if (selected) "#FFB300" else "#2AFFFFFF")
+                    )
+                }
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = px(6)
+                    marginEnd = px(6)
+                }
+                val img = ImageView(this@MainActivity).apply {
+                    setImageResource(drawableRes)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                }
+                addView(img, LinearLayout.LayoutParams(px(72), px(72)))
+                val tv = TextView(this@MainActivity).apply {
+                    text = label
+                    textSize = 12.5f
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.WHITE)
+                    setPadding(0, px(10), 0, 0)
+                }
+                addView(tv)
+                setOnClickListener {
+                    // Always enable new alias BEFORE disabling old alias so launcher never loses the icon
+                    val toEnable = if (enableEmerald) emeraldAlias else sapphireAlias
+                    val toDisable = if (enableEmerald) sapphireAlias else emeraldAlias
+                    packageManager.setComponentEnabledSetting(
+                        toEnable,
+                        PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                        PackageManager.DONT_KILL_APP
+                    )
+                    packageManager.setComponentEnabledSetting(
+                        toDisable,
+                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                        PackageManager.DONT_KILL_APP
+                    )
+                    Toast.makeText(
+                        this@MainActivity,
+                        "App icon updated — launcher will refresh shortly.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    dialog.dismiss()
+                }
             }
+        }
+
+        row.addView(buildOption(R.drawable.ic_iris_sapphire, "Sapphire / Amber", !isEmeraldActive, false))
+        row.addView(buildOption(R.drawable.ic_iris_emerald, "Emerald / Gold", isEmeraldActive, true))
+
+        dialog = AlertDialog.Builder(this)
+            .setTitle("Choose App Icon")
+            .setView(row)
             .setNegativeButton("Cancel", null)
-            .show()
+            .create()
+        dialog.show()
     }
 
     private fun showTargetPickerDialog() {
@@ -353,9 +410,13 @@ class MainActivity : AppCompatActivity() {
             )
             .setPositiveButton("OK", null)
             .setNeutralButton("GitHub") { _, _ ->
-                startActivity(
-                    Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/mrduhlol/CircleLens"))
-                )
+                try {
+                    startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/mrduhlol/CircleLens"))
+                    )
+                } catch (_: Exception) {
+                    Toast.makeText(this, "No browser app found.", Toast.LENGTH_SHORT).show()
+                }
             }
             .show()
     }
@@ -380,6 +441,10 @@ class MainActivity : AppCompatActivity() {
                         updateBtn.text = "Downloading $pct%"
                     },
                     onPermissionRequired = {
+                        updateBtn.isEnabled = true
+                        updateBtn.text = "Update"
+                    },
+                    onInstallLaunched = {
                         updateBtn.isEnabled = true
                         updateBtn.text = "Update"
                     },

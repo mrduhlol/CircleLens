@@ -12,9 +12,11 @@ import androidx.core.content.FileProvider
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.lang.ref.WeakReference
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class UpdateInfo(
     val versionName: String,
@@ -24,16 +26,19 @@ data class UpdateInfo(
 
 /**
  * Checks GitHub Releases for a newer CircleLens.apk and downloads + installs it in-app.
+ * Uses WeakReference<Activity>, atomic temp-file writes, HTTP status verification, and a download lock.
  */
 object AppUpdater {
 
     private const val LATEST_RELEASE_API =
         "https://api.github.com/repos/mrduhlol/CircleLens/releases/latest"
     private const val APK_NAME = "CircleLens.apk"
+    private const val APK_TMP_NAME = "CircleLens.apk.tmp"
     private const val UPDATE_DIR = "update"
 
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val isDownloading = AtomicBoolean(false)
 
     fun getCurrentVersionName(context: Context): String {
         return try {
@@ -44,18 +49,22 @@ object AppUpdater {
     }
 
     fun clearStaleUpdates(context: Context) {
+        if (isDownloading.get()) return
+        val appContext = context.applicationContext
         executor.execute {
-            val dir = File(context.cacheDir, UPDATE_DIR)
+            if (isDownloading.get()) return@execute
+            val dir = File(appContext.cacheDir, UPDATE_DIR)
             if (dir.exists()) {
                 dir.listFiles()?.forEach { it.delete() }
             }
         }
     }
 
-    private fun postIfAlive(activity: Activity, block: () -> Unit) {
+    private fun postIfAlive(activityRef: WeakReference<Activity>, block: (Activity) -> Unit) {
         mainHandler.post {
-            if (!activity.isFinishing && !activity.isDestroyed) {
-                block()
+            val act = activityRef.get()
+            if (act != null && !act.isFinishing && !act.isDestroyed) {
+                block(act)
             }
         }
     }
@@ -67,6 +76,7 @@ object AppUpdater {
         onError: (String) -> Unit = {}
     ) {
         val currentVersion = getCurrentVersionName(activity)
+        val activityRef = WeakReference(activity)
         executor.execute {
             var conn: HttpURLConnection? = null
             try {
@@ -78,9 +88,9 @@ object AppUpdater {
                     setRequestProperty("User-Agent", "CircleLens-Android")
                 }
 
-                if (conn.responseCode != 200) {
+                if (conn.responseCode != HttpURLConnection.HTTP_OK) {
                     val code = conn.responseCode
-                    postIfAlive(activity) { onError("GitHub returned HTTP $code") }
+                    postIfAlive(activityRef) { onError("GitHub returned HTTP $code") }
                     return@execute
                 }
 
@@ -105,18 +115,18 @@ object AppUpdater {
                 }
 
                 if (apkUrl.isNullOrBlank()) {
-                    postIfAlive(activity) { onError("No APK found in latest release.") }
+                    postIfAlive(activityRef) { onError("No APK found in latest release.") }
                     return@execute
                 }
 
                 if (remoteVersion != null && isNewerVersion(remoteVersion, currentVersion)) {
                     val info = UpdateInfo(remoteVersion, apkUrl, notes)
-                    postIfAlive(activity) { onUpdateAvailable(info) }
+                    postIfAlive(activityRef) { onUpdateAvailable(info) }
                 } else {
-                    postIfAlive(activity) { onUpToDate() }
+                    postIfAlive(activityRef) { onUpToDate() }
                 }
             } catch (e: Exception) {
-                postIfAlive(activity) { onError(e.message ?: "Network error") }
+                postIfAlive(activityRef) { onError(e.message ?: "Network error") }
             } finally {
                 conn?.disconnect()
             }
@@ -128,6 +138,7 @@ object AppUpdater {
         info: UpdateInfo,
         onProgress: (Int) -> Unit,
         onPermissionRequired: () -> Unit = {},
+        onInstallLaunched: () -> Unit = {},
         onError: (String) -> Unit
     ) {
         if (!activity.packageManager.canRequestPackageInstalls()) {
@@ -137,22 +148,36 @@ object AppUpdater {
                 Toast.LENGTH_LONG
             ).show()
             onPermissionRequired()
-            val permIntent = Intent(
-                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:${activity.packageName}")
-            )
-            activity.startActivity(permIntent)
+            try {
+                val permIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${activity.packageName}")
+                )
+                activity.startActivity(permIntent)
+            } catch (_: Exception) {
+                onError("Could not open install-permission settings.")
+            }
             return
         }
 
+        if (!isDownloading.compareAndSet(false, true)) {
+            onError("Update download already in progress.")
+            return
+        }
+
+        val appContext = activity.applicationContext
+        val activityRef = WeakReference(activity)
+
         executor.execute {
             var conn: HttpURLConnection? = null
+            var tmpFile: File? = null
             try {
-                val updateDir = File(activity.cacheDir, UPDATE_DIR).apply {
+                val updateDir = File(appContext.cacheDir, UPDATE_DIR).apply {
                     if (!exists()) mkdirs()
                 }
                 val apkFile = File(updateDir, APK_NAME)
-                if (apkFile.exists()) apkFile.delete()
+                tmpFile = File(updateDir, APK_TMP_NAME)
+                if (tmpFile.exists()) tmpFile.delete()
 
                 conn = (URL(info.downloadUrl).openConnection() as HttpURLConnection).apply {
                     instanceFollowRedirects = true
@@ -161,12 +186,18 @@ object AppUpdater {
                     setRequestProperty("User-Agent", "CircleLens-Android")
                 }
 
+                if (conn.responseCode != HttpURLConnection.HTTP_OK) {
+                    val code = conn.responseCode
+                    postIfAlive(activityRef) { onError("Download failed (HTTP $code)") }
+                    return@execute
+                }
+
                 val total = conn.contentLengthLong
                 var downloaded = 0L
                 var lastPct = -1
 
                 conn.inputStream.use { input ->
-                    FileOutputStream(apkFile).use { output ->
+                    FileOutputStream(tmpFile).use { output ->
                         val buffer = ByteArray(8192)
                         while (true) {
                             val read = input.read(buffer)
@@ -177,7 +208,7 @@ object AppUpdater {
                                 val pct = ((downloaded * 100) / total).toInt().coerceIn(0, 100)
                                 if (pct != lastPct) {
                                     lastPct = pct
-                                    postIfAlive(activity) { onProgress(pct) }
+                                    postIfAlive(activityRef) { onProgress(pct) }
                                 }
                             }
                         }
@@ -185,9 +216,22 @@ object AppUpdater {
                     }
                 }
 
+                if (downloaded <= 0L || (total > 0L && downloaded != total)) {
+                    tmpFile.delete()
+                    postIfAlive(activityRef) { onError("Incomplete APK download.") }
+                    return@execute
+                }
+
+                if (apkFile.exists()) apkFile.delete()
+                if (!tmpFile.renameTo(apkFile)) {
+                    tmpFile.delete()
+                    postIfAlive(activityRef) { onError("Failed to finalize APK file.") }
+                    return@execute
+                }
+
                 val apkUri = FileProvider.getUriForFile(
-                    activity,
-                    "${activity.packageName}.fileprovider",
+                    appContext,
+                    "${appContext.packageName}.fileprovider",
                     apkFile
                 )
 
@@ -197,13 +241,20 @@ object AppUpdater {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
 
-                postIfAlive(activity) {
-                    activity.startActivity(installIntent)
+                postIfAlive(activityRef) { act ->
+                    try {
+                        act.startActivity(installIntent)
+                        onInstallLaunched()
+                    } catch (e: Exception) {
+                        onError(e.message ?: "Unable to launch package installer.")
+                    }
                 }
             } catch (e: Exception) {
-                postIfAlive(activity) { onError(e.message ?: "Download failed") }
+                tmpFile?.delete()
+                postIfAlive(activityRef) { onError(e.message ?: "Download failed") }
             } finally {
                 conn?.disconnect()
+                isDownloading.set(false)
             }
         }
     }

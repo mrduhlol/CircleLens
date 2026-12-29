@@ -92,20 +92,9 @@ object TapObjectDetector {
     }
 
     /**
-     * Detects the best bounding box (in view coordinates) for a tap at (tapX, tapY).
-     * Zero intermediate list allocations on the hot path.
+     * Fast UI-thread lookup against AssistStructure candidates only (zero bitmap access).
      */
-    fun detectAt(
-        tapX: Float,
-        tapY: Float,
-        viewW: Int,
-        viewH: Int,
-        bitmap: Bitmap?,
-        candidates: List<Candidate>
-    ): RectF? {
-        if (viewW <= 0 || viewH <= 0) return null
-
-        // 1. Single-pass candidate selection: prefer smallest ImageView/media node, else smallest leaf
+    fun findCandidateAt(tapX: Float, tapY: Float, candidates: List<Candidate>): RectF? {
         var bestImageRect: RectF? = null
         var bestImageArea = Float.MAX_VALUE
         var bestLeafRect: RectF? = null
@@ -126,9 +115,24 @@ object TapObjectDetector {
                 bestLeafRect = r
             }
         }
+        return (bestImageRect ?: bestLeafRect)?.let { RectF(it) }
+    }
 
-        if (bestImageRect != null) return RectF(bestImageRect)
-        if (bestLeafRect != null) return RectF(bestLeafRect)
+    /**
+     * Detects the best bounding box (in view coordinates) for a tap at (tapX, tapY).
+     * Zero intermediate list allocations on the hot path.
+     */
+    fun detectAt(
+        tapX: Float,
+        tapY: Float,
+        viewW: Int,
+        viewH: Int,
+        bitmap: Bitmap?,
+        candidates: List<Candidate>
+    ): RectF? {
+        if (viewW <= 0 || viewH <= 0) return null
+
+        findCandidateAt(tapX, tapY, candidates)?.let { return it }
 
         // 2. Fallback: fast downscaled bitmap border scan around the tap point
         if (bitmap != null && !bitmap.isRecycled) {
@@ -177,7 +181,7 @@ object TapObjectDetector {
                 norm[3] * viewH
             )
         } finally {
-            if (!small.isRecycled) small.recycle()
+            if (small !== bitmap && !small.isRecycled) small.recycle()
         }
     }
 
