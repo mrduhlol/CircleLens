@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.RuntimeShader
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
@@ -72,52 +73,60 @@ class CircleOverlayView(
     private val minSelectionPx = 28f * density
     private val cropPaddingPx = 14f * density
 
-    private var entryAlpha = 0f
+    private var starterProgress = 0f
     private var spotlightAlpha = 0f
 
-    private var entryAnimator: ValueAnimator? = null
+    private var starterAnimator: ValueAnimator? = null
     private var spotlightAnimator: ValueAnimator? = null
 
-    // Quiet 15% obsidian scrim
-    private val baseScrimPaint = Paint().apply {
-        color = Color.argb(38, 6, 8, 12)
-        style = Paint.Style.FILL
+    // One-shot 650ms GPU AGSL starter bloom (zero idle redraws once settled)
+    private val starterShader = RuntimeShader(AGSL_STARTER_BLOOM)
+    private val starterPaint = Paint().apply {
+        shader = starterShader
     }
 
-    // Spotlight dimming outside the selection (52% obsidian)
+    // Spotlight dimming outside the selection (54% dark)
     private val spotlightDimPaint = Paint().apply {
-        color = Color.argb(134, 6, 8, 12)
+        color = Color.argb(138, 4, 8, 10)
         style = Paint.Style.FILL
     }
 
-    // 3-layer GPU incandescent molten amber-to-white laser stroke
-    private val laserOuterBloomPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(58, 255, 143, 0)
+    // Multi-pass lush teal-cyan luminous halo radiating behind the selected rectangle
+    private val selectionHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#2DD4BF")
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+
+    // 3-layer GPU luminous teal-to-white stroke
+    private val strokeOuterBloomPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(54, 45, 212, 191) // #2DD4BF luminous teal
         style = Paint.Style.STROKE
         strokeWidth = 12f * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
 
-    private val laserMidGoldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(195, 255, 179, 0)
+    private val strokeMidGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(165, 94, 234, 212) // #5EEAD4 bright cyan-teal
         style = Paint.Style.STROKE
         strokeWidth = 5.2f * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
 
-    private val laserCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(252, 255, 253, 244)
+    private val strokeCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(252, 255, 255, 255)
         style = Paint.Style.STROKE
-        strokeWidth = 2.2f * density
+        strokeWidth = 2.6f * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
 
     // Live glowing fingertip pinpoint while drawing
     private val tipBloomPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(105, 255, 160, 0)
+        color = Color.argb(115, 45, 212, 191)
         style = Paint.Style.FILL
     }
 
@@ -126,17 +135,24 @@ class CircleOverlayView(
         style = Paint.Style.FILL
     }
 
-    // Surgical white viewfinder corner brackets
+    // Bold 4dp pure white rounded L-shaped viewfinder corner brackets
     private val bracketPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#FFFDF6")
+        color = Color.WHITE
         style = Paint.Style.STROKE
-        strokeWidth = 2.5f * density
+        strokeWidth = 4f * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
 
     private val dstRect = RectF()
     private val selectionRect = RectF()
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w > 0 && h > 0) {
+            starterShader.setFloatUniform("uRes", w.toFloat(), h.toFloat())
+        }
+    }
 
     fun setScreenshot(bitmap: Bitmap?) {
         screenshot = bitmap
@@ -167,14 +183,14 @@ class CircleOverlayView(
 
     private fun startEntryAnimation() {
         stopAnimations()
-        entryAlpha = 0f
+        starterProgress = 0f
         spotlightAlpha = 0f
 
-        entryAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 160L
-            interpolator = DecelerateInterpolator()
+        starterAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 650L
+            interpolator = DecelerateInterpolator(1.3f)
             addUpdateListener {
-                entryAlpha = it.animatedValue as Float
+                starterProgress = it.animatedValue as Float
                 postInvalidateOnAnimation()
             }
             start()
@@ -184,7 +200,7 @@ class CircleOverlayView(
     private fun startSpotlightAnimation() {
         spotlightAnimator?.cancel()
         spotlightAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 100L
+            duration = 110L
             interpolator = DecelerateInterpolator()
             addUpdateListener {
                 spotlightAlpha = it.animatedValue as Float
@@ -195,8 +211,8 @@ class CircleOverlayView(
     }
 
     private fun stopAnimations() {
-        entryAnimator?.cancel()
-        entryAnimator = null
+        starterAnimator?.cancel()
+        starterAnimator = null
         spotlightAnimator?.cancel()
         spotlightAnimator = null
     }
@@ -262,24 +278,38 @@ class CircleOverlayView(
         if (isFinalized && !selectionRect.isEmpty) {
             val save = canvas.save()
             canvas.clipOutPath(spotlightClipPath)
-            spotlightDimPaint.alpha = (134 * spotlightAlpha).toInt()
+            spotlightDimPaint.alpha = (138 * spotlightAlpha).toInt()
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), spotlightDimPaint)
+
+            // Lush teal-cyan luminous halo radiating behind the selected rectangle
+            val r = 14f * density
+            selectionHaloPaint.strokeWidth = 36f * density
+            selectionHaloPaint.alpha = (28 * spotlightAlpha).toInt()
+            canvas.drawRoundRect(selectionRect, r, r, selectionHaloPaint)
+            selectionHaloPaint.strokeWidth = 18f * density
+            selectionHaloPaint.alpha = (55 * spotlightAlpha).toInt()
+            canvas.drawRoundRect(selectionRect, r, r, selectionHaloPaint)
+            selectionHaloPaint.strokeWidth = 7f * density
+            selectionHaloPaint.alpha = (95 * spotlightAlpha).toInt()
+            canvas.drawRoundRect(selectionRect, r, r, selectionHaloPaint)
+
             canvas.restoreToCount(save)
-        } else {
-            baseScrimPaint.alpha = (38 * entryAlpha).toInt()
-            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), baseScrimPaint)
+        } else if (width > 0 && height > 0) {
+            // One-shot GPU AGSL starter bloom along bottom + left/right edges
+            starterShader.setFloatUniform("uProgress", starterProgress)
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), starterPaint)
         }
 
         // Fade hand-drawn stroke out cleanly as spotlight & brackets snap in
         val strokeFade = if (isFinalized) (1f - spotlightAlpha).coerceIn(0f, 1f) else 1f
         if (!strokePath.isEmpty && strokeFade > 0.01f) {
-            laserOuterBloomPaint.alpha = (58 * strokeFade).toInt()
-            laserMidGoldPaint.alpha = (195 * strokeFade).toInt()
-            laserCorePaint.alpha = (252 * strokeFade).toInt()
+            strokeOuterBloomPaint.alpha = (54 * strokeFade).toInt()
+            strokeMidGlowPaint.alpha = (165 * strokeFade).toInt()
+            strokeCorePaint.alpha = (252 * strokeFade).toInt()
 
-            canvas.drawPath(strokePath, laserOuterBloomPaint)
-            canvas.drawPath(strokePath, laserMidGoldPaint)
-            canvas.drawPath(strokePath, laserCorePaint)
+            canvas.drawPath(strokePath, strokeOuterBloomPaint)
+            canvas.drawPath(strokePath, strokeMidGlowPaint)
+            canvas.drawPath(strokePath, strokeCorePaint)
 
             if (isDrawing && hasExceededSlop) {
                 canvas.drawCircle(lastX, lastY, 7.5f * density, tipBloomPaint)
@@ -465,5 +495,42 @@ class CircleOverlayView(
         if (y < minY) minY = y
         if (x > maxX) maxX = x
         if (y > maxY) maxY = y
+    }
+
+    companion object {
+        // Authentic one-shot GPU AGSL starter bloom: lush teal-emerald aura rises from bottom
+        // corners along left & right edges, then settles to a quiet resting edge glow.
+        private const val AGSL_STARTER_BLOOM = """
+            uniform float2 uRes;
+            uniform float uProgress;
+
+            half4 main(float2 fragCoord) {
+                float2 uv = fragCoord / uRes;
+
+                // Bloom intensity peaks around uProgress = 0.35 then gently settles to 0.28
+                float rise = smoothstep(0.0, 0.32, uProgress);
+                float settle = mix(1.0, 0.30, smoothstep(0.35, 1.0, uProgress));
+                float bloom = rise * settle;
+
+                float edgeX = min(uv.x, 1.0 - uv.x);
+                float edgeBottom = 1.0 - uv.y;
+
+                // Side edge glow stronger toward the bottom half of the screen
+                float sideMask = exp(-edgeX * 14.0) * smoothstep(0.05, 0.92, uv.y);
+                // Bottom edge & corner glow
+                float bottomMask = exp(-edgeBottom * 7.5);
+                float glow = clamp((sideMask * 0.72 + bottomMask * 0.85) * bloom, 0.0, 1.0);
+
+                half3 deepTeal = half3(0.04, 0.38, 0.36);
+                half3 brightCyan = half3(0.18, 0.84, 0.76);
+                half3 auraColor = mix(deepTeal, brightCyan, half(clamp(glow * 1.15, 0.0, 1.0)));
+
+                // Subtle 14% dark scrim + lush teal aura
+                half baseScrim = half(0.14 * rise);
+                half alpha = clamp(baseScrim + half(glow * 0.62), 0.0, 0.82);
+                half3 outRgb = auraColor * half(glow * 0.85);
+                return half4(outRgb, alpha);
+            }
+        """
     }
 }
