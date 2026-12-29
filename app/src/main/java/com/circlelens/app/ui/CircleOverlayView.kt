@@ -17,12 +17,12 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Quiet, restrained, 100% hardware-accelerated Circle-to-Search canvas:
+ * Upgraded "Obsidian & Molten Amber" hardware-accelerated Circle-to-Search canvas:
  * - Zero LAYER_TYPE_SOFTWARE and zero infinite idle redraws (0% GPU/CPU when idle)
- * - Subtle 180ms scrim + whisper-thin hairline frame on activation
- * - Batched historical MotionEvent Bezier stroke for fluid 120Hz drawing
- * - Hardware-accelerated spotlight cutout + crisp white L-shaped corner brackets
- * - Single-copy HARDWARE bitmap handling for tap-to-select + crop
+ * - Stealth Leica/Nothing viewfinder: quiet obsidian scrim + micro corner calibration ticks
+ * - 3-layer GPU incandescent molten gold-to-white laser stroke + live white-hot fingertip pinpoint
+ * - 100% pure-brightness spotlight cutout (scrim clipped out of selection) + surgical L-brackets
+ * - Single-copy HARDWARE bitmap handling for tap-to-select + batched 120Hz historical touch points
  */
 class CircleOverlayView(
     context: Context,
@@ -59,53 +59,72 @@ class CircleOverlayView(
     private var entryAnimator: ValueAnimator? = null
     private var spotlightAnimator: ValueAnimator? = null
 
-    // Quiet 12% dark scrim so screen content stays bright and legible
+    // Quiet 15% obsidian scrim
     private val baseScrimPaint = Paint().apply {
-        color = Color.argb(30, 0, 0, 0)
+        color = Color.argb(38, 6, 8, 12)
         style = Paint.Style.FILL
     }
 
-    // Whisper-thin hairline border signaling active capture mode without loud gradients
-    private val frameHairlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(72, 168, 199, 250)
+    // Subtle precision viewfinder micro corner ticks
+    private val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(115, 255, 255, 255)
         style = Paint.Style.STROKE
-        strokeWidth = 1.5f * density
+        strokeWidth = 1.25f * density
+        strokeCap = Paint.Cap.ROUND
     }
 
-    // Dimming scrim outside the spotlight cutout when finalized
+    // Spotlight dimming outside the selection (52% obsidian)
     private val spotlightDimPaint = Paint().apply {
-        color = Color.argb(122, 0, 0, 0)
+        color = Color.argb(134, 6, 8, 12)
         style = Paint.Style.FILL
     }
 
-    // Restrained, high-contrast luminous selection stroke (GPU-only, zero BlurMaskFilter)
-    private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(70, 138, 180, 248)
+    // 3-layer GPU incandescent molten amber-to-white laser stroke
+    private val laserOuterBloomPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(58, 255, 143, 0) // #FF8F00 deep molten amber
         style = Paint.Style.STROKE
-        strokeWidth = 7.5f * density
+        strokeWidth = 12f * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
 
-    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(245, 255, 255, 255)
+    private val laserMidGoldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(195, 255, 179, 0) // #FFB300 molten gold
         style = Paint.Style.STROKE
-        strokeWidth = 2.6f * density
+        strokeWidth = 5.2f * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
 
-    // Crisp white viewfinder corner brackets
-    private val bracketPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val laserCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(252, 255, 253, 244) // warm white-hot core
+        style = Paint.Style.STROKE
+        strokeWidth = 2.2f * density
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+
+    // Live glowing fingertip pinpoint while drawing
+    private val tipBloomPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(105, 255, 160, 0)
+        style = Paint.Style.FILL
+    }
+
+    private val tipCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
+        style = Paint.Style.FILL
+    }
+
+    // Surgical white viewfinder corner brackets
+    private val bracketPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#FFFDF6")
         style = Paint.Style.STROKE
-        strokeWidth = 2.6f * density
+        strokeWidth = 2.5f * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
 
     private val dstRect = RectF()
-    private val frameRect = RectF()
     private val selectionRect = RectF()
 
     fun setScreenshot(bitmap: Bitmap?) {
@@ -141,7 +160,7 @@ class CircleOverlayView(
         spotlightAlpha = 0f
 
         entryAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 180L
+            duration = 160L
             interpolator = DecelerateInterpolator()
             addUpdateListener {
                 entryAlpha = it.animatedValue as Float
@@ -193,16 +212,7 @@ class CircleOverlayView(
             canvas.drawBitmap(bmp, null, dstRect, null)
         }
 
-        // Quiet scrim + hairline frame (static once entryAlpha reaches 1f)
-        baseScrimPaint.alpha = (30 * entryAlpha).toInt()
-        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), baseScrimPaint)
-
-        val inset = 1f * density
-        frameRect.set(inset, inset, width - inset, height - inset)
-        frameHairlinePaint.alpha = (72 * entryAlpha).toInt()
-        canvas.drawRoundRect(frameRect, 12f * density, 12f * density, frameHairlinePaint)
-
-        // Spotlight cutout: gently dim outside the selected region so it pops
+        // When finalized, clip OUT the selection BEFORE dimming so the object pops at 100% brightness
         if (isFinalized && !selectionRect.isEmpty) {
             spotlightClipPath.reset()
             spotlightClipPath.addRoundRect(
@@ -213,19 +223,54 @@ class CircleOverlayView(
             )
             val save = canvas.save()
             canvas.clipOutPath(spotlightClipPath)
-            spotlightDimPaint.alpha = (122 * spotlightAlpha).toInt()
+            spotlightDimPaint.alpha = (134 * spotlightAlpha).toInt()
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), spotlightDimPaint)
             canvas.restoreToCount(save)
+        } else {
+            // Quiet obsidian scrim + precision viewfinder micro corner ticks
+            baseScrimPaint.alpha = (38 * entryAlpha).toInt()
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), baseScrimPaint)
+            drawViewfinderTicks(canvas, entryAlpha)
         }
 
+        // 3-layer molten amber-to-white incandescent laser stroke
         if (!strokePath.isEmpty) {
-            canvas.drawPath(strokePath, haloPaint)
-            canvas.drawPath(strokePath, strokePaint)
+            canvas.drawPath(strokePath, laserOuterBloomPaint)
+            canvas.drawPath(strokePath, laserMidGoldPaint)
+            canvas.drawPath(strokePath, laserCorePaint)
+
+            // Live white-hot glowing laser tip while drawing
+            if (isDrawing) {
+                canvas.drawCircle(lastX, lastY, 7.5f * density, tipBloomPaint)
+                canvas.drawCircle(lastX, lastY, 2.8f * density, tipCorePaint)
+            }
         }
 
         if (isFinalized && !selectionRect.isEmpty) {
             drawCornerBrackets(canvas, selectionRect)
         }
+    }
+
+    private fun drawViewfinderTicks(canvas: Canvas, alpha: Float) {
+        val margin = 16f * density
+        val len = 10f * density
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= margin * 2 || h <= margin * 2) return
+
+        tickPaint.alpha = (110 * alpha).toInt()
+        // Top-left
+        canvas.drawLine(margin, margin + len, margin, margin, tickPaint)
+        canvas.drawLine(margin, margin, margin + len, margin, tickPaint)
+        // Top-right
+        canvas.drawLine(w - margin - len, margin, w - margin, margin, tickPaint)
+        canvas.drawLine(w - margin, margin, w - margin, margin + len, tickPaint)
+        // Bottom-right
+        canvas.drawLine(w - margin, h - margin - len, w - margin, h - margin, tickPaint)
+        canvas.drawLine(w - margin - len, h - margin, w - margin, h - margin, tickPaint)
+        // Bottom-left
+        canvas.drawLine(margin, h - margin - len, margin, h - margin, tickPaint)
+        canvas.drawLine(margin, h - margin, margin + len, h - margin, tickPaint)
     }
 
     private fun drawCornerBrackets(canvas: Canvas, rect: RectF) {
@@ -284,7 +329,6 @@ class CircleOverlayView(
                 if (isDrawing) {
                     val idx = event.findPointerIndex(activePointerId)
                     if (idx >= 0) {
-                        // Consume batched historical points for fluid 120Hz curves
                         for (h in 0 until event.historySize) {
                             appendStrokePoint(
                                 event.getHistoricalX(idx, h).coerceIn(0f, width.toFloat()),
@@ -350,7 +394,6 @@ class CircleOverlayView(
         val selW = maxX - minX
         val selH = maxY - minY
         if (selW < minSelectionPx || selH < minSelectionPx) {
-            // Single-copy tap-to-select: avoid copying HARDWARE bitmap twice
             handleTapToSelect(x, y)
             return
         }

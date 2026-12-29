@@ -81,26 +81,40 @@ class CircleOverlayContainer(
             }
         )
 
-        // Minimal, unobtrusive bottom pill dock
+        // Stealth matte-obsidian bottom pill dock with subtle amber-tinted border
         val dockBg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = 24f * density
-            setColor(Color.parseColor("#E016181D"))
-            setStroke(px(1), Color.parseColor("#22FFFFFF"))
+            setColor(Color.parseColor("#EB0E1014"))
+            setStroke(px(1), Color.parseColor("#33FFB300"))
         }
         bottomDock = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = dockBg
-            elevation = 6f * density
-            setPadding(px(16), px(6), px(6), px(6))
+            elevation = 8f * density
+            setPadding(px(14), px(6), px(6), px(6))
         }
+
+        // Glowing amber status dot
+        val amberDot = View(context).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#FFB300"))
+            }
+        }
+        bottomDock.addView(
+            amberDot,
+            LinearLayout.LayoutParams(px(7), px(7)).apply {
+                marginEnd = px(10)
+            }
+        )
 
         val hintLabel = TextView(context).apply {
             text = context.getString(R.string.hint_circle)
             textSize = 13.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(Color.parseColor("#E8EAED"))
+            setTextColor(Color.parseColor("#F3F4F6"))
             setPadding(0, 0, px(14), 0)
         }
         bottomDock.addView(hintLabel)
@@ -118,14 +132,14 @@ class CircleOverlayContainer(
         val fullBtnBg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = 18f * density
-            setColor(Color.parseColor("#1EFFFFFF"))
+            setColor(Color.parseColor("#1FFFB300"))
         }
         val fullScreenBtn = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(px(12), px(7), px(12), px(7))
             background = RippleDrawable(
-                ColorStateList.valueOf(Color.parseColor("#33FFFFFF")),
+                ColorStateList.valueOf(Color.parseColor("#44FFB300")),
                 fullBtnBg,
                 null
             )
@@ -137,7 +151,7 @@ class CircleOverlayContainer(
         }
         val fullIcon = ImageView(context).apply {
             setImageResource(R.drawable.ic_fullscreen)
-            imageTintList = ColorStateList.valueOf(Color.parseColor("#D2E3FC"))
+            imageTintList = ColorStateList.valueOf(Color.parseColor("#FFD54F"))
         }
         fullScreenBtn.addView(
             fullIcon,
@@ -149,7 +163,7 @@ class CircleOverlayContainer(
             text = context.getString(R.string.action_full_screen)
             textSize = 13f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(Color.parseColor("#D2E3FC"))
+            setTextColor(Color.parseColor("#FFE082"))
         }
         fullScreenBtn.addView(fullLabel)
         bottomDock.addView(fullScreenBtn)
