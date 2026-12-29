@@ -23,8 +23,8 @@ object LensLauncher {
 
     private const val LENS_DIR = "lens"
     private const val QUERY_FILE = "query.jpg"
-    private const val MAX_UPLOAD_DIMENSION = 1600
-    private const val JPEG_QUALITY = 85
+    private const val MAX_UPLOAD_DIMENSION = 1080
+    private const val JPEG_QUALITY = 75
     private const val PKG_GOOGLE_LENS = "com.google.ar.lens"
     private const val PKG_GOOGLE_APP = "com.google.android.googlequicksearchbox"
 

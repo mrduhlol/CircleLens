@@ -79,8 +79,8 @@ class CircleLensCoreTest {
     @Test
     fun lensLauncher_scalesDownLargeFullScreenBitmaps() {
         val (w, h) = LensLauncher.computeScaledDimensions(1440, 3120)
-        assertEquals(1600, h)
-        assertEquals(738, w)
+        assertEquals(1080, h)
+        assertEquals(498, w)
 
         val (sw, sh) = LensLauncher.computeScaledDimensions(800, 600)
         assertEquals(800, sw)

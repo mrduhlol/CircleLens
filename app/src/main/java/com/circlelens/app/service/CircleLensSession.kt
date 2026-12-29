@@ -45,16 +45,13 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
         val view = CircleOverlayContainer(
             context = context,
             onCropReady = { cropped ->
-                val startMs = android.os.SystemClock.elapsedRealtime()
                 ioExecutor.execute {
                     val uri = try {
                         LensLauncher.writeTempCrop(context, cropped)
                     } finally {
                         if (!cropped.isRecycled) cropped.recycle()
                     }
-                    val elapsed = android.os.SystemClock.elapsedRealtime() - startMs
-                    val delay = (60L - elapsed).coerceAtLeast(0L)
-                    mainHandler.postDelayed({
+                    mainHandler.post {
                         if (uri != null) {
                             LensLauncher.launchUri(context, uri) { intent, opts ->
                                 try {
@@ -67,7 +64,7 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
                             }
                         }
                         windUp()
-                    }, delay)
+                    }
                 }
             },
             onDismiss = {
