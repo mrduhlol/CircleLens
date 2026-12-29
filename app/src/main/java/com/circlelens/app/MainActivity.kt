@@ -2,6 +2,7 @@ package com.circlelens.app
 
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -12,6 +13,8 @@ import android.service.voice.VoiceInteractionService
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ScrollView
@@ -65,7 +68,7 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
-        // Top row: Gemini gradient accent bar on left + Settings icon on right
+        // Top row: App title on left + clean vector Settings button on right
         val topRow = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -73,33 +76,29 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        val accentBar = View(this).apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(
-                    Color.parseColor("#4285F4"),
-                    Color.parseColor("#9B72CB"),
-                    Color.parseColor("#D96570"),
-                    Color.parseColor("#F4B400"),
-                    Color.parseColor("#34A853")
-                )
-            ).apply {
-                cornerRadius = 4f * dp
-            }
+        val title = TextView(this).apply {
+            text = getString(R.string.setup_title)
+            textSize = 28f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(Color.WHITE)
         }
         topRow.addView(
-            accentBar,
-            FrameLayout.LayoutParams(px(64), px(5), Gravity.START or Gravity.CENTER_VERTICAL)
+            title,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.START or Gravity.CENTER_VERTICAL
+            )
         )
 
-        val settingsBtn = TextView(this).apply {
-            text = "⚙"
-            textSize = 22f
-            setTextColor(Color.parseColor("#D0D7E2"))
-            gravity = Gravity.CENTER
+        val settingsBtn = ImageButton(this).apply {
+            setImageResource(R.drawable.ic_settings)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(px(10), px(10), px(10), px(10))
+            contentDescription = "Settings"
             background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
                 setColor(Color.parseColor("#1C2028"))
-                cornerRadius = 20f * dp
             }
             setOnClickListener { showSettingsMenu(it) }
         }
@@ -110,21 +109,12 @@ class MainActivity : AppCompatActivity() {
 
         root.addView(topRow)
 
-        val title = TextView(this).apply {
-            text = getString(R.string.setup_title)
-            textSize = 32f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
-            setPadding(0, px(12), 0, px(6))
-        }
-        root.addView(title)
-
         val subtitle = TextView(this).apply {
             text = getString(R.string.setup_subtitle)
-            textSize = 15f
+            textSize = 14.5f
             setTextColor(Color.parseColor("#A8B0BC"))
             setLineSpacing(4f * dp, 1f)
-            setPadding(0, 0, 0, px(20))
+            setPadding(0, px(8), 0, px(20))
         }
         root.addView(subtitle)
 
@@ -245,17 +235,23 @@ class MainActivity : AppCompatActivity() {
 
     private fun showSettingsMenu(anchor: View) {
         val popup = PopupMenu(this, anchor)
-        popup.menu.add(0, 1, 0, "Search target")
-        popup.menu.add(0, 2, 1, "Check for updates")
-        popup.menu.add(0, 3, 2, "About")
+        popup.menu.add(0, 1, 0, "App icon")
+        popup.menu.add(0, 2, 1, "Search target")
+        popup.menu.add(0, 3, 2, "Check for updates")
+        popup.menu.add(0, 4, 3, "About")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> {
-                    showTargetPickerDialog()
+                    showIconPickerDialog()
                     true
                 }
 
                 2 -> {
+                    showTargetPickerDialog()
+                    true
+                }
+
+                3 -> {
                     Toast.makeText(this, "Checking for updates…", Toast.LENGTH_SHORT).show()
                     AppUpdater.checkForUpdate(
                         activity = this,
@@ -274,7 +270,7 @@ class MainActivity : AppCompatActivity() {
                     true
                 }
 
-                3 -> {
+                4 -> {
                     showAboutDialog()
                     true
                 }
@@ -283,6 +279,43 @@ class MainActivity : AppCompatActivity() {
             }
         }
         popup.show()
+    }
+
+    private fun showIconPickerDialog() {
+        val sapphireAlias = ComponentName(this, "$packageName.LauncherSapphire")
+        val emeraldAlias = ComponentName(this, "$packageName.LauncherEmerald")
+        val isEmeraldActive = packageManager.getComponentEnabledSetting(emeraldAlias) ==
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+
+        val options = arrayOf(
+            "Sapphire / Amber Iris",
+            "Emerald / Molten Gold Iris"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("App Icon")
+            .setSingleChoiceItems(options, if (isEmeraldActive) 1 else 0) { dialog, which ->
+                val enableEmerald = (which == 1)
+                packageManager.setComponentEnabledSetting(
+                    sapphireAlias,
+                    if (enableEmerald) PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                    else PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    PackageManager.DONT_KILL_APP
+                )
+                packageManager.setComponentEnabledSetting(
+                    emeraldAlias,
+                    if (enableEmerald) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                    else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP
+                )
+                Toast.makeText(
+                    this,
+                    "App icon updated — your launcher will refresh shortly.",
+                    Toast.LENGTH_SHORT
+                ).show()
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun showTargetPickerDialog() {

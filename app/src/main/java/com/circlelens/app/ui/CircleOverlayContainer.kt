@@ -9,10 +9,12 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.animation.DecelerateInterpolator
-import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.view.ViewCompat
@@ -21,23 +23,25 @@ import com.circlelens.app.R
 import kotlin.math.max
 
 /**
- * Hardware-accelerated FrameLayout hosting:
- * 1. GPU-only CircleOverlayView (AGSL Gemini aura + spotlight cutout + stroke)
- * 2. Real Material 3 floating dark-glass bottom pill dock with spring entrance & touch ripples
- * 3. Real floating top-right close button respecting WindowInsets
+ * Restrained, hardware-accelerated overlay container:
+ * 1. Quiet GPU CircleOverlayView (subtle scrim, fluid stroke, spotlight cutout)
+ * 2. Minimal dark-glass bottom pill with crisp vector icons and calm 180ms transition
+ * 3. Accessible top-right close button + Escape key dismissal + WindowInsets support
  */
 class CircleOverlayContainer(
     context: Context,
     onCropReady: (Bitmap) -> Unit,
-    onDismiss: () -> Unit
+    private val onDismiss: () -> Unit
 ) : FrameLayout(context) {
 
     private val density = resources.displayMetrics.density
     private val overlayView: CircleOverlayView
     private val bottomDock: LinearLayout
-    private val closeButton: TextView
+    private val closeButton: ImageButton
 
     init {
+        isFocusableInTouchMode = true
+
         overlayView = CircleOverlayView(
             context = context,
             onCropReady = onCropReady,
@@ -50,24 +54,23 @@ class CircleOverlayContainer(
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         )
 
-        // Floating top-right close button (real View with elevation + ripple)
+        // Quiet top-right circular close button with crisp vector icon
         val closeBg = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(Color.parseColor("#CC181B22"))
-            setStroke(px(1), Color.parseColor("#2EFFFFFF"))
+            setColor(Color.parseColor("#CC16181D"))
+            setStroke(px(1), Color.parseColor("#24FFFFFF"))
         }
-        closeButton = TextView(context).apply {
-            text = "✕"
-            textSize = 15f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            elevation = 8f * density
+        closeButton = ImageButton(context).apply {
+            setImageResource(R.drawable.ic_close)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(px(10), px(10), px(10), px(10))
+            elevation = 6f * density
             background = RippleDrawable(
-                ColorStateList.valueOf(Color.parseColor("#44FFFFFF")),
+                ColorStateList.valueOf(Color.parseColor("#33FFFFFF")),
                 closeBg,
                 null
             )
-            contentDescription = "Close"
+            contentDescription = "Close overlay"
             setOnClickListener { onDismiss() }
         }
         addView(
@@ -78,80 +81,87 @@ class CircleOverlayContainer(
             }
         )
 
-        // Floating Material 3 dark-glass bottom pill dock
+        // Minimal, unobtrusive bottom pill dock
         val dockBg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = 28f * density
-            setColor(Color.parseColor("#EB181B22"))
-            setStroke(px(1), Color.parseColor("#2EFFFFFF"))
+            cornerRadius = 24f * density
+            setColor(Color.parseColor("#E016181D"))
+            setStroke(px(1), Color.parseColor("#22FFFFFF"))
         }
         bottomDock = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = dockBg
-            elevation = 14f * density
-            setPadding(px(16), px(8), px(8), px(8))
+            elevation = 6f * density
+            setPadding(px(16), px(6), px(6), px(6))
         }
-
-        val sparkleIcon = TextView(context).apply {
-            text = "✦"
-            textSize = 16f
-            setTextColor(Color.parseColor("#8AB4F8"))
-            setPadding(0, 0, px(10), 0)
-        }
-        bottomDock.addView(sparkleIcon)
 
         val hintLabel = TextView(context).apply {
             text = context.getString(R.string.hint_circle)
-            textSize = 14f
+            textSize = 13.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(Color.parseColor("#F1F3F4"))
+            setTextColor(Color.parseColor("#E8EAED"))
             setPadding(0, 0, px(14), 0)
         }
         bottomDock.addView(hintLabel)
 
         val divider = View(context).apply {
-            setBackgroundColor(Color.parseColor("#29FFFFFF"))
+            setBackgroundColor(Color.parseColor("#24FFFFFF"))
         }
         bottomDock.addView(
             divider,
-            LinearLayout.LayoutParams(px(1), px(20)).apply {
+            LinearLayout.LayoutParams(px(1), px(18)).apply {
                 marginEnd = px(6)
             }
         )
 
         val fullBtnBg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = 20f * density
-            setColor(Color.parseColor("#268AB4F8"))
+            cornerRadius = 18f * density
+            setColor(Color.parseColor("#1EFFFFFF"))
         }
-        val fullScreenBtn = TextView(context).apply {
-            text = context.getString(R.string.action_full_screen)
-            textSize = 13f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(Color.parseColor("#A8C7FA"))
-            gravity = Gravity.CENTER
-            setPadding(px(14), px(8), px(14), px(8))
+        val fullScreenBtn = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(px(12), px(7), px(12), px(7))
             background = RippleDrawable(
-                ColorStateList.valueOf(Color.parseColor("#448AB4F8")),
+                ColorStateList.valueOf(Color.parseColor("#33FFFFFF")),
                 fullBtnBg,
                 null
             )
+            contentDescription = context.getString(R.string.action_full_screen)
             setOnClickListener {
                 hideDock()
                 overlayView.submitFullScreen()
             }
         }
+        val fullIcon = ImageView(context).apply {
+            setImageResource(R.drawable.ic_fullscreen)
+            imageTintList = ColorStateList.valueOf(Color.parseColor("#D2E3FC"))
+        }
+        fullScreenBtn.addView(
+            fullIcon,
+            LinearLayout.LayoutParams(px(15), px(15)).apply {
+                marginEnd = px(6)
+            }
+        )
+        val fullLabel = TextView(context).apply {
+            text = context.getString(R.string.action_full_screen)
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(Color.parseColor("#D2E3FC"))
+        }
+        fullScreenBtn.addView(fullLabel)
         bottomDock.addView(fullScreenBtn)
 
         addView(
             bottomDock,
             LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-                bottomMargin = px(32)
+                bottomMargin = px(28)
             }
         )
 
-        // Apply real WindowInsets so controls never overlap status bars, cutouts, or nav bars
+        // Respect system bars & display cutouts on all DPIs
         ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
@@ -161,11 +171,19 @@ class CircleOverlayContainer(
                 marginEnd = bars.right + px(18)
             }
             (bottomDock.layoutParams as LayoutParams).apply {
-                bottomMargin = max(bars.bottom, px(16)) + px(20)
+                bottomMargin = max(bars.bottom, px(16)) + px(18)
             }
             requestLayout()
             insets
         }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_ESCAPE && event.action == KeyEvent.ACTION_UP) {
+            onDismiss()
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     fun setScreenshot(bitmap: Bitmap?) {
@@ -188,23 +206,19 @@ class CircleOverlayContainer(
         closeButton.animate().cancel()
         if (animated) {
             bottomDock.alpha = 0f
-            bottomDock.translationY = 28f * density
+            bottomDock.translationY = 16f * density
             bottomDock.visibility = View.VISIBLE
             bottomDock.animate()
                 .alpha(1f)
                 .translationY(0f)
-                .setDuration(240L)
-                .setInterpolator(OvershootInterpolator(1.2f))
+                .setDuration(180L)
+                .setInterpolator(DecelerateInterpolator())
                 .start()
 
             closeButton.alpha = 0f
-            closeButton.scaleX = 0.85f
-            closeButton.scaleY = 0.85f
             closeButton.animate()
                 .alpha(1f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .setDuration(180L)
+                .setDuration(160L)
                 .setInterpolator(DecelerateInterpolator())
                 .start()
         } else {
@@ -212,8 +226,6 @@ class CircleOverlayContainer(
             bottomDock.translationY = 0f
             bottomDock.visibility = View.VISIBLE
             closeButton.alpha = 1f
-            closeButton.scaleX = 1f
-            closeButton.scaleY = 1f
         }
     }
 
@@ -221,8 +233,8 @@ class CircleOverlayContainer(
         bottomDock.animate().cancel()
         bottomDock.animate()
             .alpha(0f)
-            .translationY(16f * density)
-            .setDuration(120L)
+            .translationY(10f * density)
+            .setDuration(110L)
             .setInterpolator(DecelerateInterpolator())
             .withEndAction { bottomDock.visibility = View.INVISIBLE }
             .start()

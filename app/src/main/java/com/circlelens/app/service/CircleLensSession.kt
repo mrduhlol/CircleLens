@@ -53,10 +53,18 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
                         if (!cropped.isRecycled) cropped.recycle()
                     }
                     val elapsed = android.os.SystemClock.elapsedRealtime() - startMs
-                    val delay = (130L - elapsed).coerceAtLeast(0L)
+                    val delay = (60L - elapsed).coerceAtLeast(0L)
                     mainHandler.postDelayed({
                         if (uri != null) {
-                            LensLauncher.launchUri(context, uri)
+                            LensLauncher.launchUri(context, uri) { intent, opts ->
+                                try {
+                                    // Launch in the assistant stack on top of the current app
+                                    // to avoid recents/app-switch transitions on dismiss.
+                                    startAssistantActivity(intent, opts ?: Bundle.EMPTY)
+                                } catch (_: Exception) {
+                                    context.startActivity(intent, opts)
+                                }
+                            }
                         }
                         windUp()
                     }, delay)

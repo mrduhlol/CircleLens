@@ -6,28 +6,23 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
-import android.graphics.RuntimeShader
-import android.graphics.Shader
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.DecelerateInterpolator
-import android.view.animation.LinearInterpolator
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * 100% GPU hardware-accelerated Circle-to-Search canvas:
- * - Zero LAYER_TYPE_SOFTWARE / zero BlurMaskFilter (runs at native 120Hz)
- * - Android 13+ AGSL RuntimeShader for upward activation shimmer + breathing Gemini edge aura
- * - Multi-pass GPU luminous Bezier stroke + bright white core
- * - Hardware-accelerated spotlight cutout (dims outside selection) + L-shaped corner brackets
- * - Tap-to-select via AssistStructure + bitmap border fallback
+ * Quiet, restrained, 100% hardware-accelerated Circle-to-Search canvas:
+ * - Zero LAYER_TYPE_SOFTWARE and zero infinite idle redraws (0% GPU/CPU when idle)
+ * - Subtle 180ms scrim + whisper-thin hairline frame on activation
+ * - Batched historical MotionEvent Bezier stroke for fluid 120Hz drawing
+ * - Hardware-accelerated spotlight cutout + crisp white L-shaped corner brackets
+ * - Single-copy HARDWARE bitmap handling for tap-to-select + crop
  */
 class CircleOverlayView(
     context: Context,
@@ -58,102 +53,65 @@ class CircleOverlayView(
     private val minSelectionPx = 28f * density
     private val cropPaddingPx = 14f * density
 
-    private var sweepProgress = 0f
-    private var shaderTime = 0f
+    private var entryAlpha = 0f
     private var spotlightAlpha = 0f
 
-    private var sweepAnimator: ValueAnimator? = null
-    private var auraAnimator: ValueAnimator? = null
+    private var entryAnimator: ValueAnimator? = null
     private var spotlightAnimator: ValueAnimator? = null
 
-    private val auraShader = RuntimeShader(AGSL_GEMINI_AURA)
-    private val auraPaint = Paint().apply {
-        shader = auraShader
-    }
-
-    private var strokeShader: LinearGradient? = null
-    private val strokeMatrix = Matrix()
-
-    private val geminiColors = intArrayOf(
-        Color.parseColor("#4285F4"), // Google Blue
-        Color.parseColor("#9B72CB"), // Gemini Purple
-        Color.parseColor("#D96570"), // Coral
-        Color.parseColor("#F4B400"), // Yellow
-        Color.parseColor("#34A853"), // Green
-        Color.parseColor("#4285F4")
-    )
-
-    // Dimming scrim outside the spotlight cutout when finalized
-    private val spotlightDimPaint = Paint().apply {
-        color = Color.argb(140, 0, 0, 0)
+    // Quiet 12% dark scrim so screen content stays bright and legible
+    private val baseScrimPaint = Paint().apply {
+        color = Color.argb(30, 0, 0, 0)
         style = Paint.Style.FILL
     }
 
-    // GPU multi-pass luminous trail (no BlurMaskFilter needed)
-    private val haloWidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    // Whisper-thin hairline border signaling active capture mode without loud gradients
+    private val frameHairlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(72, 168, 199, 250)
         style = Paint.Style.STROKE
-        strokeWidth = 18f * density
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-        alpha = 45
+        strokeWidth = 1.5f * density
     }
 
-    private val haloMidPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    // Dimming scrim outside the spotlight cutout when finalized
+    private val spotlightDimPaint = Paint().apply {
+        color = Color.argb(122, 0, 0, 0)
+        style = Paint.Style.FILL
+    }
+
+    // Restrained, high-contrast luminous selection stroke (GPU-only, zero BlurMaskFilter)
+    private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(70, 138, 180, 248)
         style = Paint.Style.STROKE
-        strokeWidth = 9f * density
+        strokeWidth = 7.5f * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
-        alpha = 110
     }
 
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(245, 255, 255, 255)
         style = Paint.Style.STROKE
-        strokeWidth = 3.5f * density
+        strokeWidth = 2.6f * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
 
-    private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(240, 255, 255, 255)
-        style = Paint.Style.STROKE
-        strokeWidth = 1.5f * density
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-
-    // Crisp white Lens viewfinder corner brackets
+    // Crisp white viewfinder corner brackets
     private val bracketPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         style = Paint.Style.STROKE
-        strokeWidth = 3.2f * density
+        strokeWidth = 2.6f * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
 
     private val dstRect = RectF()
+    private val frameRect = RectF()
     private val selectionRect = RectF()
-
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        super.onSizeChanged(w, h, oldw, oldh)
-        if (w > 0 && h > 0) {
-            auraShader.setFloatUniform("uRes", w.toFloat(), h.toFloat())
-            val shader = LinearGradient(
-                0f, 0f, w.toFloat(), h.toFloat(),
-                geminiColors,
-                null,
-                Shader.TileMode.CLAMP
-            )
-            strokeShader = shader
-            haloWidePaint.shader = shader
-            haloMidPaint.shader = shader
-            strokePaint.shader = shader
-        }
-    }
 
     fun setScreenshot(bitmap: Bitmap?) {
         screenshot = bitmap
         resetStroke()
-        startActivationAnimations()
+        startEntryAnimation()
         performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         invalidate()
     }
@@ -177,27 +135,16 @@ class CircleOverlayView(
         super.onDetachedFromWindow()
     }
 
-    private fun startActivationAnimations() {
+    private fun startEntryAnimation() {
         stopAnimations()
-        sweepProgress = 0f
+        entryAlpha = 0f
         spotlightAlpha = 0f
 
-        sweepAnimator = ValueAnimator.ofFloat(0f, 1.35f).apply {
-            duration = 520L
-            interpolator = DecelerateInterpolator(1.6f)
+        entryAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 180L
+            interpolator = DecelerateInterpolator()
             addUpdateListener {
-                sweepProgress = it.animatedValue as Float
-                postInvalidateOnAnimation()
-            }
-            start()
-        }
-
-        auraAnimator = ValueAnimator.ofFloat(0f, 6.283185f).apply {
-            duration = 4200L
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = LinearInterpolator()
-            addUpdateListener {
-                shaderTime = it.animatedValue as Float
+                entryAlpha = it.animatedValue as Float
                 postInvalidateOnAnimation()
             }
             start()
@@ -207,7 +154,7 @@ class CircleOverlayView(
     private fun startSpotlightAnimation() {
         spotlightAnimator?.cancel()
         spotlightAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 140L
+            duration = 120L
             interpolator = DecelerateInterpolator()
             addUpdateListener {
                 spotlightAlpha = it.animatedValue as Float
@@ -218,10 +165,8 @@ class CircleOverlayView(
     }
 
     private fun stopAnimations() {
-        sweepAnimator?.cancel()
-        sweepAnimator = null
-        auraAnimator?.cancel()
-        auraAnimator = null
+        entryAnimator?.cancel()
+        entryAnimator = null
         spotlightAnimator?.cancel()
         spotlightAnimator = null
     }
@@ -248,51 +193,44 @@ class CircleOverlayView(
             canvas.drawBitmap(bmp, null, dstRect, null)
         }
 
-        // GPU AGSL shader: subtle dim + breathing Gemini edge aura + upward activation shimmer
-        if (width > 0 && height > 0) {
-            auraShader.setFloatUniform("uTime", shaderTime)
-            auraShader.setFloatUniform("uSweep", sweepProgress)
-            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), auraPaint)
-        }
+        // Quiet scrim + hairline frame (static once entryAlpha reaches 1f)
+        baseScrimPaint.alpha = (30 * entryAlpha).toInt()
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), baseScrimPaint)
 
-        // Spotlight cutout: dim everything outside the selected region so it pops
+        val inset = 1f * density
+        frameRect.set(inset, inset, width - inset, height - inset)
+        frameHairlinePaint.alpha = (72 * entryAlpha).toInt()
+        canvas.drawRoundRect(frameRect, 12f * density, 12f * density, frameHairlinePaint)
+
+        // Spotlight cutout: gently dim outside the selected region so it pops
         if (isFinalized && !selectionRect.isEmpty) {
             spotlightClipPath.reset()
             spotlightClipPath.addRoundRect(
                 selectionRect,
-                16f * density,
-                16f * density,
+                14f * density,
+                14f * density,
                 Path.Direction.CW
             )
             val save = canvas.save()
             canvas.clipOutPath(spotlightClipPath)
-            spotlightDimPaint.alpha = (145 * spotlightAlpha).toInt()
+            spotlightDimPaint.alpha = (122 * spotlightAlpha).toInt()
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), spotlightDimPaint)
             canvas.restoreToCount(save)
         }
 
-        // GPU multi-pass glowing stroke
         if (!strokePath.isEmpty) {
-            strokeShader?.let { shader ->
-                strokeMatrix.reset()
-                strokeMatrix.setRotate(shaderTime * 57.3f, width / 2f, height / 2f)
-                shader.setLocalMatrix(strokeMatrix)
-            }
-            canvas.drawPath(strokePath, haloWidePaint)
-            canvas.drawPath(strokePath, haloMidPaint)
+            canvas.drawPath(strokePath, haloPaint)
             canvas.drawPath(strokePath, strokePaint)
-            canvas.drawPath(strokePath, corePaint)
         }
 
-        // Crisp white L-shaped Lens viewfinder brackets
         if (isFinalized && !selectionRect.isEmpty) {
             drawCornerBrackets(canvas, selectionRect)
         }
     }
 
     private fun drawCornerBrackets(canvas: Canvas, rect: RectF) {
-        val cornerLen = min(22f * density, min(rect.width(), rect.height()) * 0.35f)
-        val r = min(14f * density, cornerLen * 0.65f)
+        val cornerLen = min(20f * density, min(rect.width(), rect.height()) * 0.32f)
+        val r = min(12f * density, cornerLen * 0.6f)
         val l = rect.left
         val t = rect.top
         val ri = rect.right
@@ -346,15 +284,18 @@ class CircleOverlayView(
                 if (isDrawing) {
                     val idx = event.findPointerIndex(activePointerId)
                     if (idx >= 0) {
-                        val x = event.getX(idx).coerceIn(0f, width.toFloat())
-                        val y = event.getY(idx).coerceIn(0f, height.toFloat())
-                        val midX = (lastX + x) / 2f
-                        val midY = (lastY + y) / 2f
-                        strokePath.quadTo(lastX, lastY, midX, midY)
-                        lastX = x
-                        lastY = y
-                        expandBounds(x, y)
-                        invalidate()
+                        // Consume batched historical points for fluid 120Hz curves
+                        for (h in 0 until event.historySize) {
+                            appendStrokePoint(
+                                event.getHistoricalX(idx, h).coerceIn(0f, width.toFloat()),
+                                event.getHistoricalY(idx, h).coerceIn(0f, height.toFloat())
+                            )
+                        }
+                        appendStrokePoint(
+                            event.getX(idx).coerceIn(0f, width.toFloat()),
+                            event.getY(idx).coerceIn(0f, height.toFloat())
+                        )
+                        postInvalidateOnAnimation()
                     }
                 }
                 return true
@@ -391,6 +332,15 @@ class CircleOverlayView(
         return super.onTouchEvent(event)
     }
 
+    private fun appendStrokePoint(x: Float, y: Float) {
+        val midX = (lastX + x) / 2f
+        val midY = (lastY + y) / 2f
+        strokePath.quadTo(lastX, lastY, midX, midY)
+        lastX = x
+        lastY = y
+        expandBounds(x, y)
+    }
+
     private fun finishStroke(x: Float, y: Float) {
         isDrawing = false
         activePointerId = MotionEvent.INVALID_POINTER_ID
@@ -400,24 +350,8 @@ class CircleOverlayView(
         val selW = maxX - minX
         val selH = maxY - minY
         if (selW < minSelectionPx || selH < minSelectionPx) {
-            // Tap-to-select: detect the full image/object at the tapped point
-            val detected = detectTapWithSafeBitmap(x, y)
-            if (detected != null) {
-                strokePath.reset()
-                selectionRect.set(detected)
-                isFinalized = true
-                startSpotlightAnimation()
-
-                val cropped = cropRect(detected)
-                if (cropped != null) {
-                    performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                    onCropReady(cropped)
-                    return
-                }
-            }
-            resetStroke()
-            onDrawingCancelled()
-            invalidate()
+            // Single-copy tap-to-select: avoid copying HARDWARE bitmap twice
+            handleTapToSelect(x, y)
             return
         }
 
@@ -430,12 +364,51 @@ class CircleOverlayView(
         isFinalized = true
         startSpotlightAnimation()
 
-        val cropped = cropRect(selectionRect)
+        val cropped = cropRectFromRaw(selectionRect)
         if (cropped != null) {
             performHapticFeedback(HapticFeedbackConstants.CONFIRM)
             onCropReady(cropped)
         } else {
             onDismiss()
+        }
+    }
+
+    private fun handleTapToSelect(x: Float, y: Float) {
+        val rawBmp = screenshot
+        val isHardware = rawBmp != null && !rawBmp.isRecycled && rawBmp.config == Bitmap.Config.HARDWARE
+        val softwareBmp = if (isHardware) rawBmp!!.copy(Bitmap.Config.ARGB_8888, false) else rawBmp
+
+        val cropped: Bitmap? = try {
+            val detected = TapObjectDetector.detectAt(
+                tapX = x,
+                tapY = y,
+                viewW = width,
+                viewH = height,
+                bitmap = softwareBmp,
+                candidates = assistCandidates
+            )
+            if (detected != null && softwareBmp != null && !softwareBmp.isRecycled) {
+                strokePath.reset()
+                selectionRect.set(detected)
+                isFinalized = true
+                startSpotlightAnimation()
+                cropFromSoftwareBitmap(softwareBmp, detected)
+            } else {
+                null
+            }
+        } finally {
+            if (isHardware && softwareBmp != null && !softwareBmp.isRecycled) {
+                softwareBmp.recycle()
+            }
+        }
+
+        if (cropped != null) {
+            performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+            onCropReady(cropped)
+        } else {
+            resetStroke()
+            onDrawingCancelled()
+            invalidate()
         }
     }
 
@@ -459,26 +432,6 @@ class CircleOverlayView(
         }
     }
 
-    private fun detectTapWithSafeBitmap(x: Float, y: Float): RectF? {
-        val rawBmp = screenshot
-        val isHardware = rawBmp != null && !rawBmp.isRecycled && rawBmp.config == Bitmap.Config.HARDWARE
-        val softwareBmp = if (isHardware) rawBmp!!.copy(Bitmap.Config.ARGB_8888, false) else rawBmp
-        return try {
-            TapObjectDetector.detectAt(
-                tapX = x,
-                tapY = y,
-                viewW = width,
-                viewH = height,
-                bitmap = softwareBmp,
-                candidates = assistCandidates
-            )
-        } finally {
-            if (isHardware && softwareBmp != null && !softwareBmp.isRecycled) {
-                softwareBmp.recycle()
-            }
-        }
-    }
-
     private fun expandBounds(x: Float, y: Float) {
         if (x < minX) minX = x
         if (y < minY) minY = y
@@ -486,7 +439,7 @@ class CircleOverlayView(
         if (y > maxY) maxY = y
     }
 
-    private fun cropRect(rect: RectF): Bitmap? {
+    private fun cropRectFromRaw(rect: RectF): Bitmap? {
         val rawBmp = screenshot ?: return null
         if (rawBmp.isRecycled || width <= 0 || height <= 0) return null
 
@@ -498,18 +451,7 @@ class CircleOverlayView(
         }
 
         return try {
-            val scaleX = softwareBmp.width.toFloat() / width.toFloat()
-            val scaleY = softwareBmp.height.toFloat() / height.toFloat()
-
-            val left = max(0, (rect.left * scaleX).toInt())
-            val top = max(0, (rect.top * scaleY).toInt())
-            val right = min(softwareBmp.width, (rect.right * scaleX).toInt())
-            val bottom = min(softwareBmp.height, (rect.bottom * scaleY).toInt())
-
-            val cropW = right - left
-            val cropH = bottom - top
-            if (cropW <= 4 || cropH <= 4) null
-            else Bitmap.createBitmap(softwareBmp, left, top, cropW, cropH)
+            cropFromSoftwareBitmap(softwareBmp, rect)
         } finally {
             if (isHardware && !softwareBmp.isRecycled) {
                 softwareBmp.recycle()
@@ -517,43 +459,19 @@ class CircleOverlayView(
         }
     }
 
-    companion object {
-        // Android 13+ AGSL GPU shader: subtle scrim + breathing Gemini edge aura + upward shimmer wave
-        private const val AGSL_GEMINI_AURA = """
-            uniform float2 uRes;
-            uniform float uTime;
-            uniform float uSweep;
+    private fun cropFromSoftwareBitmap(softwareBmp: Bitmap, rect: RectF): Bitmap? {
+        if (softwareBmp.isRecycled || width <= 0 || height <= 0) return null
+        val scaleX = softwareBmp.width.toFloat() / width.toFloat()
+        val scaleY = softwareBmp.height.toFloat() / height.toFloat()
 
-            half4 main(float2 fragCoord) {
-                float2 uv = fragCoord / uRes;
+        val left = max(0, (rect.left * scaleX).toInt())
+        val top = max(0, (rect.top * scaleY).toInt())
+        val right = min(softwareBmp.width, (rect.right * scaleX).toInt())
+        val bottom = min(softwareBmp.height, (rect.bottom * scaleY).toInt())
 
-                // Distance from nearest screen edge (0 at edge, 0.5 at center)
-                float edgeDist = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
-
-                // Smoothly rotating Gemini palette along the perimeter
-                float angle = atan(uv.y - 0.5, uv.x - 0.5) + uTime;
-                float t1 = 0.5 + 0.5 * sin(angle);
-                float t2 = 0.5 + 0.5 * cos(angle * 1.3 - 1.2);
-
-                half3 blue = half3(0.259, 0.522, 0.957);
-                half3 purple = half3(0.608, 0.447, 0.796);
-                half3 coral = half3(0.851, 0.396, 0.439);
-                half3 gold = half3(0.957, 0.706, 0.0);
-
-                half3 grad = mix(mix(blue, purple, half(t1)), mix(coral, gold, half(t2)), half(0.45));
-
-                // Soft breathing edge aura
-                float edgeMask = exp(-edgeDist * 26.0) * 0.52;
-
-                // Upward activation shimmer wave (sweeps from y=1.0 up to y=0.0)
-                float waveY = 1.0 - uSweep;
-                float waveBand = exp(-pow((uv.y - waveY) * 8.5, 2.0)) * smoothstep(1.35, 0.85, uSweep) * 0.28;
-
-                // Very subtle dark tint so content stays crisp
-                half3 color = grad * half(edgeMask + waveBand);
-                half alpha = half(clamp(0.10 + edgeMask * 0.85 + waveBand * 0.75, 0.0, 0.85));
-                return half4(color, alpha);
-            }
-        """
+        val cropW = right - left
+        val cropH = bottom - top
+        return if (cropW <= 4 || cropH <= 4) null
+        else Bitmap.createBitmap(softwareBmp, left, top, cropW, cropH)
     }
 }

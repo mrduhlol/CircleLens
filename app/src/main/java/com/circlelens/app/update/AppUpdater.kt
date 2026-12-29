@@ -208,12 +208,12 @@ object AppUpdater {
         }
     }
 
-    private fun extractSemver(text: String): String? {
+    internal fun extractSemver(text: String): String? {
         val match = Regex("""(\d+\.\d+\.\d+)""").find(text)
         return match?.groupValues?.getOrNull(1)
     }
 
-    private fun isNewerVersion(remote: String, current: String): Boolean {
+    internal fun isNewerVersion(remote: String, current: String): Boolean {
         val r = remote.split(".").mapNotNull { it.toIntOrNull() }
         val c = current.split(".").mapNotNull { it.toIntOrNull() }
         val len = maxOf(r.size, c.size)

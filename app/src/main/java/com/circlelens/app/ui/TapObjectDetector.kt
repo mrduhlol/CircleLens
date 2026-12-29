@@ -93,6 +93,7 @@ object TapObjectDetector {
 
     /**
      * Detects the best bounding box (in view coordinates) for a tap at (tapX, tapY).
+     * Zero intermediate list allocations on the hot path.
      */
     fun detectAt(
         tapX: Float,
@@ -104,20 +105,30 @@ object TapObjectDetector {
     ): RectF? {
         if (viewW <= 0 || viewH <= 0) return null
 
-        // 1. Prefer exact ImageView / media node from AssistStructure containing the tap
-        val containing = candidates.filter { it.rect.contains(tapX, tapY) }
-        val bestImageNode = containing
-            .filter { it.isImageLike }
-            .minByOrNull { it.rect.width() * it.rect.height() }
-        if (bestImageNode != null) {
-            return RectF(bestImageNode.rect)
+        // 1. Single-pass candidate selection: prefer smallest ImageView/media node, else smallest leaf
+        var bestImageRect: RectF? = null
+        var bestImageArea = Float.MAX_VALUE
+        var bestLeafRect: RectF? = null
+        var bestLeafArea = Float.MAX_VALUE
+
+        for (i in 0 until candidates.size) {
+            val c = candidates[i]
+            val r = c.rect
+            if (!r.contains(tapX, tapY)) continue
+            val area = r.width() * r.height()
+            if (c.isImageLike) {
+                if (area < bestImageArea) {
+                    bestImageArea = area
+                    bestImageRect = r
+                }
+            } else if (area < bestLeafArea) {
+                bestLeafArea = area
+                bestLeafRect = r
+            }
         }
 
-        val bestLeafNode = containing
-            .minByOrNull { it.rect.width() * it.rect.height() }
-        if (bestLeafNode != null) {
-            return RectF(bestLeafNode.rect)
-        }
+        if (bestImageRect != null) return RectF(bestImageRect)
+        if (bestLeafRect != null) return RectF(bestLeafRect)
 
         // 2. Fallback: fast downscaled bitmap border scan around the tap point
         if (bitmap != null && !bitmap.isRecycled) {
@@ -158,52 +169,72 @@ object TapObjectDetector {
             val pixels = IntArray(targetW * targetH)
             small.getPixels(pixels, 0, targetW, 0, 0, targetW, targetH)
 
-            // Expand vertically until hitting a low-variance (uniform background/gutter) row
-            val bandHalfW = max(8, targetW / 10)
-            val xStart = (sx - bandHalfW).coerceAtLeast(0)
-            val xEnd = (sx + bandHalfW).coerceAtMost(targetW - 1)
-
-            var top = sy
-            while (top > 1 && !isUniformHorizontalBand(pixels, targetW, top, xStart, xEnd)) {
-                top--
-            }
-            var bottom = sy
-            while (bottom < targetH - 2 && !isUniformHorizontalBand(pixels, targetW, bottom, xStart, xEnd)) {
-                bottom++
-            }
-
-            // Expand horizontally within [top..bottom] until hitting a uniform vertical strip
-            val yStart = max(0, top + 2)
-            val yEnd = min(targetH - 1, bottom - 2)
-            var left = sx
-            var right = sx
-            if (yEnd > yStart + 4) {
-                while (left > 1 && !isUniformVerticalBand(pixels, targetW, left, yStart, yEnd)) {
-                    left--
-                }
-                while (right < targetW - 2 && !isUniformVerticalBand(pixels, targetW, right, yStart, yEnd)) {
-                    right++
-                }
-            } else {
-                left = max(0, sx - targetW / 3)
-                right = min(targetW - 1, sx + targetW / 3)
-            }
-
-            val boxW = right - left
-            val boxH = bottom - top
-            if (boxW < targetW * 0.12f || boxH < targetH * 0.08f) {
-                null
-            } else {
-                RectF(
-                    (left.toFloat() / targetW) * viewW,
-                    (top.toFloat() / targetH) * viewH,
-                    (right.toFloat() / targetW) * viewW,
-                    (bottom.toFloat() / targetH) * viewH
-                )
-            }
+            val norm = detectBoundsFromPixels(pixels, targetW, targetH, sx, sy) ?: return null
+            RectF(
+                norm[0] * viewW,
+                norm[1] * viewH,
+                norm[2] * viewW,
+                norm[3] * viewH
+            )
         } finally {
             if (!small.isRecycled) small.recycle()
         }
+    }
+
+    /**
+     * Pure JVM-testable pixel-array border detector.
+     * Returns normalized [left, top, right, bottom] in 0f..1f, or null if no image region found.
+     */
+    internal fun detectBoundsFromPixels(
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        sx: Int,
+        sy: Int
+    ): FloatArray? {
+        if (width <= 2 || height <= 2 || pixels.size < width * height) return null
+
+        val bandHalfW = max(8, width / 10)
+        val xStart = (sx - bandHalfW).coerceAtLeast(0)
+        val xEnd = (sx + bandHalfW).coerceAtMost(width - 1)
+
+        var top = sy.coerceIn(0, height - 1)
+        while (top > 1 && !isUniformHorizontalBand(pixels, width, top, xStart, xEnd)) {
+            top--
+        }
+        var bottom = sy.coerceIn(0, height - 1)
+        while (bottom < height - 2 && !isUniformHorizontalBand(pixels, width, bottom, xStart, xEnd)) {
+            bottom++
+        }
+
+        val yStart = max(0, top + 2)
+        val yEnd = min(height - 1, bottom - 2)
+        var left = sx.coerceIn(0, width - 1)
+        var right = left
+        if (yEnd > yStart + 4) {
+            while (left > 1 && !isUniformVerticalBand(pixels, width, left, yStart, yEnd)) {
+                left--
+            }
+            while (right < width - 2 && !isUniformVerticalBand(pixels, width, right, yStart, yEnd)) {
+                right++
+            }
+        } else {
+            left = max(0, sx - width / 3)
+            right = min(width - 1, sx + width / 3)
+        }
+
+        val boxW = right - left
+        val boxH = bottom - top
+        if (boxW < width * 0.12f || boxH < height * 0.08f) {
+            return null
+        }
+
+        return floatArrayOf(
+            left.toFloat() / width,
+            top.toFloat() / height,
+            right.toFloat() / width,
+            bottom.toFloat() / height
+        )
     }
 
     private fun isUniformHorizontalBand(
@@ -215,15 +246,15 @@ object TapObjectDetector {
     ): Boolean {
         val rowOffset = y * stride
         val ref = pixels[rowOffset + xStart]
-        val r0 = Color.red(ref)
-        val g0 = Color.green(ref)
-        val b0 = Color.blue(ref)
-        var maxDiff = 0
+        val r0 = (ref shr 16) and 0xFF
+        val g0 = (ref shr 8) and 0xFF
+        val b0 = ref and 0xFF
         for (x in xStart..xEnd) {
             val c = pixels[rowOffset + x]
-            val diff = abs(Color.red(c) - r0) + abs(Color.green(c) - g0) + abs(Color.blue(c) - b0)
-            if (diff > maxDiff) maxDiff = diff
-            if (maxDiff > 24) return false
+            val diff = abs(((c shr 16) and 0xFF) - r0) +
+                abs(((c shr 8) and 0xFF) - g0) +
+                abs((c and 0xFF) - b0)
+            if (diff > 24) return false
         }
         return true
     }
@@ -236,15 +267,15 @@ object TapObjectDetector {
         yEnd: Int
     ): Boolean {
         val ref = pixels[yStart * stride + x]
-        val r0 = Color.red(ref)
-        val g0 = Color.green(ref)
-        val b0 = Color.blue(ref)
-        var maxDiff = 0
+        val r0 = (ref shr 16) and 0xFF
+        val g0 = (ref shr 8) and 0xFF
+        val b0 = ref and 0xFF
         for (y in yStart..yEnd) {
             val c = pixels[y * stride + x]
-            val diff = abs(Color.red(c) - r0) + abs(Color.green(c) - g0) + abs(Color.blue(c) - b0)
-            if (diff > maxDiff) maxDiff = diff
-            if (maxDiff > 24) return false
+            val diff = abs(((c shr 16) and 0xFF) - r0) +
+                abs(((c shr 8) and 0xFF) - g0) +
+                abs((c and 0xFF) - b0)
+            if (diff > 24) return false
         }
         return true
     }

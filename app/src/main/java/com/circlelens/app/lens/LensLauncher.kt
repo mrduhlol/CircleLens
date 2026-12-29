@@ -1,5 +1,6 @@
 package com.circlelens.app.lens
 
+import android.app.ActivityOptions
 import android.content.ClipData
 import android.content.ComponentName
 import android.content.Context
@@ -7,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Bundle
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.circlelens.app.R
@@ -21,6 +23,8 @@ object LensLauncher {
 
     private const val LENS_DIR = "lens"
     private const val QUERY_FILE = "query.jpg"
+    private const val MAX_UPLOAD_DIMENSION = 1600
+    private const val JPEG_QUALITY = 85
     private const val PKG_GOOGLE_LENS = "com.google.ar.lens"
     private const val PKG_GOOGLE_APP = "com.google.android.googlequicksearchbox"
 
@@ -62,18 +66,32 @@ object LensLauncher {
         launchUri(context, uri)
     }
 
-    fun launchUri(context: Context, uri: Uri) {
+    fun launchUri(
+        context: Context,
+        uri: Uri,
+        activityStarter: ((Intent, Bundle?) -> Unit)? = null
+    ) {
+        val noAnimOpts = ActivityOptions.makeCustomAnimation(context, 0, 0).toBundle()
+        val startFn: (Intent) -> Unit = { intent ->
+            if (activityStarter != null) {
+                activityStarter(intent, noAnimOpts)
+            } else {
+                context.startActivity(intent, noAnimOpts)
+            }
+        }
+
         val baseIntent = Intent(Intent.ACTION_SEND).apply {
             type = "image/jpeg"
             putExtra(Intent.EXTRA_STREAM, uri)
             clipData = ClipData.newRawUri("", uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            addFlags(Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+            addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
         }
 
         if (getTargetMode(context) == TARGET_SHARE_SHEET) {
-            launchChooser(context, baseIntent)
+            launchChooser(context, baseIntent, startFn)
             return
         }
 
@@ -88,7 +106,7 @@ object LensLauncher {
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
                 try {
-                    context.startActivity(directIntent)
+                    startFn(directIntent)
                     return
                 } catch (_: Exception) {
                     // Try next candidate
@@ -106,7 +124,7 @@ object LensLauncher {
                 Intent.FLAG_GRANT_READ_URI_PERMISSION
             )
             try {
-                context.startActivity(pkgIntent)
+                startFn(pkgIntent)
                 return
             } catch (_: Exception) {
                 // Fall through to chooser
@@ -114,16 +132,22 @@ object LensLauncher {
         }
 
         // 3. Final fallback: system chooser
-        launchChooser(context, baseIntent)
+        launchChooser(context, baseIntent, startFn)
     }
 
-    private fun launchChooser(context: Context, baseIntent: Intent) {
+    private fun launchChooser(
+        context: Context,
+        baseIntent: Intent,
+        startFn: (Intent) -> Unit
+    ) {
         val chooser = Intent.createChooser(baseIntent, context.getString(R.string.app_name)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+            addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         try {
-            context.startActivity(chooser)
+            startFn(chooser)
         } catch (_: Exception) {
             Toast.makeText(context, R.string.error_no_lens, Toast.LENGTH_SHORT).show()
         }
@@ -136,7 +160,19 @@ object LensLauncher {
         }
     }
 
+    internal fun computeScaledDimensions(width: Int, height: Int, maxDim: Int = MAX_UPLOAD_DIMENSION): Pair<Int, Int> {
+        if (width <= 0 || height <= 0) return Pair(width, height)
+        val longest = maxOf(width, height)
+        if (longest <= maxDim) return Pair(width, height)
+        val scale = maxDim.toFloat() / longest.toFloat()
+        return Pair(
+            maxOf(1, (width * scale).toInt()),
+            maxOf(1, (height * scale).toInt())
+        )
+    }
+
     fun writeTempCrop(context: Context, bitmap: Bitmap): Uri? {
+        var scaled: Bitmap? = null
         return try {
             val dir = File(context.cacheDir, LENS_DIR).apply {
                 if (!exists()) mkdirs()
@@ -145,9 +181,15 @@ object LensLauncher {
             if (!noMedia.exists()) {
                 noMedia.createNewFile()
             }
+            val (targetW, targetH) = computeScaledDimensions(bitmap.width, bitmap.height)
+            val toEncode = if (targetW != bitmap.width || targetH != bitmap.height) {
+                Bitmap.createScaledBitmap(bitmap, targetW, targetH, true).also { scaled = it }
+            } else {
+                bitmap
+            }
             val file = File(dir, QUERY_FILE)
             FileOutputStream(file).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                toEncode.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
                 out.flush()
             }
             FileProvider.getUriForFile(
@@ -157,6 +199,8 @@ object LensLauncher {
             )
         } catch (_: Exception) {
             null
+        } finally {
+            scaled?.let { if (!it.isRecycled) it.recycle() }
         }
     }
 
