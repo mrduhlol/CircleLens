@@ -2,7 +2,9 @@ package com.circlelens.app.ui
 
 import android.animation.ValueAnimator
 import android.app.assist.AssistStructure
+import android.content.ComponentName
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -73,6 +75,13 @@ class CircleOverlayView(
         strokeCap = Paint.Cap.ROUND
     }
 
+    // Nothing OS halftone dot-matrix border (precomputed once per size, synced to active app icon)
+    private data class BorderDot(val x: Float, val y: Float, val radius: Float, val color: Int, val baseAlpha: Int)
+    private var borderDots: List<BorderDot> = emptyList()
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+
     // Spotlight dimming outside the selection (52% obsidian)
     private val spotlightDimPaint = Paint().apply {
         color = Color.argb(134, 6, 8, 12)
@@ -127,12 +136,79 @@ class CircleOverlayView(
     private val dstRect = RectF()
     private val selectionRect = RectF()
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w > 0 && h > 0) {
+            rebuildBorderDots(w, h)
+        }
+    }
+
     fun setScreenshot(bitmap: Bitmap?) {
         screenshot = bitmap
+        if (width > 0 && height > 0) {
+            rebuildBorderDots(width, height)
+        }
         resetStroke()
         startEntryAnimation()
         performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         invalidate()
+    }
+
+    private fun isEmeraldIconActive(): Boolean {
+        return try {
+            val emeraldAlias = ComponentName(context, "${context.packageName}.LauncherEmerald")
+            context.packageManager.getComponentEnabledSetting(emeraldAlias) ==
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun rebuildBorderDots(w: Int, h: Int) {
+        val isEmerald = isEmeraldIconActive()
+        // Deeper, darker icon color at the outer edge -> lighter, brighter tint inward
+        val edgeColor = if (isEmerald) Color.parseColor("#0B5E3C") else Color.parseColor("#1140A8")
+        val innerColor = if (isEmerald) Color.parseColor("#6EE7B7") else Color.parseColor("#7DD3FC")
+
+        val step = 8.5f * density
+        val bandDepth = 46f * density
+        val maxRadius = 3.1f * density
+        val minRadius = 0.65f * density
+
+        val dots = ArrayList<BorderDot>(640)
+        var y = step * 0.5f
+        while (y < h) {
+            val distY = min(y, h - y)
+            var x = step * 0.5f
+            while (x < w) {
+                val distX = min(x, w - x)
+                val dist = min(distX, distY)
+                if (dist < bandDepth) {
+                    val t = 1f - (dist / bandDepth) // 1.0 at edge, 0.0 inward
+                    val curve = t * t * (3f - 2f * t) // smoothstep
+                    val radius = minRadius + (maxRadius - minRadius) * curve
+                    val color = lerpColor(innerColor, edgeColor, curve)
+                    val alpha = (235f * curve).toInt().coerceIn(0, 235)
+                    if (alpha >= 10) {
+                        dots.add(BorderDot(x, y, radius, color, alpha))
+                    }
+                    x += step
+                } else {
+                    // Jump straight across the clear interior to the right border band
+                    val jumpTo = w - bandDepth
+                    x = if (jumpTo > x + step) jumpTo else x + step
+                }
+            }
+            y += step
+        }
+        borderDots = dots
+    }
+
+    private fun lerpColor(c0: Int, c1: Int, t: Float): Int {
+        val r = (Color.red(c0) + (Color.red(c1) - Color.red(c0)) * t).toInt()
+        val g = (Color.green(c0) + (Color.green(c1) - Color.green(c0)) * t).toInt()
+        val b = (Color.blue(c0) + (Color.blue(c1) - Color.blue(c0)) * t).toInt()
+        return Color.rgb(r, g, b)
     }
 
     fun setAssistStructure(structure: AssistStructure?) {
@@ -227,9 +303,10 @@ class CircleOverlayView(
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), spotlightDimPaint)
             canvas.restoreToCount(save)
         } else {
-            // Quiet obsidian scrim + precision viewfinder micro corner ticks
+            // Quiet obsidian scrim + Nothing OS halftone dot-matrix border + corner ticks
             baseScrimPaint.alpha = (38 * entryAlpha).toInt()
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), baseScrimPaint)
+            drawBorderDots(canvas, entryAlpha)
             drawViewfinderTicks(canvas, entryAlpha)
         }
 
@@ -248,6 +325,16 @@ class CircleOverlayView(
 
         if (isFinalized && !selectionRect.isEmpty) {
             drawCornerBrackets(canvas, selectionRect)
+        }
+    }
+
+    private fun drawBorderDots(canvas: Canvas, alpha: Float) {
+        if (alpha <= 0.01f || borderDots.isEmpty()) return
+        for (i in 0 until borderDots.size) {
+            val d = borderDots[i]
+            dotPaint.color = d.color
+            dotPaint.alpha = (d.baseAlpha * alpha).toInt()
+            canvas.drawCircle(d.x, d.y, d.radius, dotPaint)
         }
     }
 
