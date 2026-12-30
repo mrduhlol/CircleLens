@@ -98,4 +98,23 @@ class CircleLensCoreTest {
         assertFalse(AppUpdater.isNewerVersion("1.5.0", "1.5.0"))
         assertFalse(AppUpdater.isNewerVersion("1.4.9", "1.5.0"))
     }
+
+    @Test
+    fun lensLauncher_fallsBackWhenPrimaryCandidateThrows() {
+        val attempted = mutableListOf<String>()
+        val ok = LensLauncher.tryLaunchCandidates(listOf("direct_broken", "pkg_ok", "chooser")) { item ->
+            attempted.add(item)
+            if (item == "direct_broken") throw SecurityException("Not exported")
+        }
+        assertTrue("Expected fallback candidate to succeed", ok)
+        assertEquals(listOf("direct_broken", "pkg_ok"), attempted)
+    }
+
+    @Test
+    fun lensLauncher_returnsFalseWhenAllCandidatesFail() {
+        val ok = LensLauncher.tryLaunchCandidates(listOf("a", "b")) {
+            throw RuntimeException("failed")
+        }
+        assertFalse(ok)
+    }
 }

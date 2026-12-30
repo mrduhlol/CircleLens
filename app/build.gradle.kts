@@ -11,8 +11,8 @@ android {
         applicationId = "com.circlelens.app"
         minSdk = 33
         targetSdk = 34
-        versionCode = 13
-        versionName = "2.0.1"
+        versionCode = 14
+        versionName = "2.0.2"
     }
 
     signingConfigs {

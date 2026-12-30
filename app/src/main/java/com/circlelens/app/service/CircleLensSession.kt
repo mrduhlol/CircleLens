@@ -55,17 +55,17 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
             onSelectionReady = { request ->
                 if (isDestroyed || ioExecutor.isShutdown) return@CircleOverlayContainer
                 ioExecutor.execute {
-                    val launchIntent = processSelectionOffThread(request)
+                    val candidates = processSelectionOffThread(request)
                     mainHandler.post {
                         if (isDestroyed) return@post
-                        if (launchIntent != null) {
-                            LensLauncher.launchResolvedIntent(context, launchIntent) { intent, opts ->
-                                try {
-                                    startAssistantActivity(intent, opts ?: Bundle.EMPTY)
-                                } catch (_: Exception) {
-                                    context.startActivity(intent, opts)
-                                }
-                            }
+                        if (candidates.isNotEmpty()) {
+                            LensLauncher.launchCandidateIntents(context, candidates)
+                        } else {
+                            Toast.makeText(
+                                context,
+                                "Could not capture selection — try circling a larger area.",
+                                Toast.LENGTH_SHORT
+                            ).show()
                         }
                         windUp()
                     }
@@ -79,13 +79,13 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
         return view
     }
 
-    private fun processSelectionOffThread(req: SelectionRequest): android.content.Intent? {
+    private fun processSelectionOffThread(req: SelectionRequest): List<android.content.Intent> {
         val rawBmp = req.screenshot
-        if (rawBmp.isRecycled || req.viewWidth <= 0 || req.viewHeight <= 0) return null
+        if (rawBmp.isRecycled || req.viewWidth <= 0 || req.viewHeight <= 0) return emptyList()
 
         val isHardware = rawBmp.config == Bitmap.Config.HARDWARE
         val softwareBmp = if (isHardware) {
-            rawBmp.copy(Bitmap.Config.ARGB_8888, false) ?: return null
+            rawBmp.copy(Bitmap.Config.ARGB_8888, false) ?: return emptyList()
         } else {
             rawBmp
         }
@@ -99,7 +99,7 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
                 viewH = req.viewHeight,
                 bitmap = softwareBmp,
                 candidates = emptyList()
-            ) ?: return null
+            ) ?: return emptyList()
 
             val scaleX = softwareBmp.width.toFloat() / req.viewWidth.toFloat()
             val scaleY = softwareBmp.height.toFloat() / req.viewHeight.toFloat()
@@ -111,11 +111,13 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
 
             val cropW = right - left
             val cropH = bottom - top
-            if (cropW <= 4 || cropH <= 4) return null
+            if (cropW <= 4 || cropH <= 4) return emptyList()
 
             cropped = Bitmap.createBitmap(softwareBmp, left, top, cropW, cropH)
-            val uri = LensLauncher.writeTempCrop(context, cropped) ?: return null
-            LensLauncher.resolveLaunchIntent(context, uri)
+            val uri = LensLauncher.writeTempCrop(context, cropped) ?: return emptyList()
+            LensLauncher.resolveCandidateIntents(context, uri)
+        } catch (_: Exception) {
+            emptyList()
         } finally {
             cropped?.let { if (!it.isRecycled) it.recycle() }
             if (isHardware && !softwareBmp.isRecycled) softwareBmp.recycle()

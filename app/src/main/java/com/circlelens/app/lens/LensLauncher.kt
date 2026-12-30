@@ -67,9 +67,10 @@ object LensLauncher {
     }
 
     /**
-     * Resolves the best target Intent off the main thread (avoids PackageManager IPC on UI thread).
+     * Resolves an ordered fallback chain of target Intents off the main thread
+     * (direct Google Lens components -> package-scoped Google Lens/App -> system chooser).
      */
-    fun resolveLaunchIntent(context: Context, uri: Uri): Intent {
+    fun resolveCandidateIntents(context: Context, uri: Uri): List<Intent> {
         val baseIntent = Intent(Intent.ACTION_SEND).apply {
             type = "image/jpeg"
             putExtra(Intent.EXTRA_STREAM, uri)
@@ -81,10 +82,13 @@ object LensLauncher {
         }
 
         if (getTargetMode(context) == TARGET_SHARE_SHEET) {
-            return buildChooserIntent(context, baseIntent)
+            return listOf(buildChooserIntent(context, baseIntent))
         }
 
+        val candidates = ArrayList<Intent>(4)
         val pm = context.packageManager
+
+        // 1. Direct Google Lens share activities (fastest, skips any picker)
         for (component in directLensComponents) {
             val directIntent = Intent(baseIntent).setComponent(component)
             if (pm.resolveActivity(directIntent, 0) != null) {
@@ -93,10 +97,11 @@ object LensLauncher {
                     uri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
-                return directIntent
+                candidates.add(directIntent)
             }
         }
 
+        // 2. Package-scoped Google Lens / Google App fallback
         val targetPackage = resolveTargetPackage(pm)
         if (targetPackage != null) {
             val pkgIntent = Intent(baseIntent).setPackage(targetPackage)
@@ -105,10 +110,12 @@ object LensLauncher {
                 uri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION
             )
-            return pkgIntent
+            candidates.add(pkgIntent)
         }
 
-        return buildChooserIntent(context, baseIntent)
+        // 3. Final fallback: system chooser
+        candidates.add(buildChooserIntent(context, baseIntent))
+        return candidates
     }
 
     private fun buildChooserIntent(context: Context, baseIntent: Intent): Intent {
@@ -120,29 +127,35 @@ object LensLauncher {
         }
     }
 
-    fun launchResolvedIntent(
-        context: Context,
-        intent: Intent,
-        activityStarter: ((Intent, Bundle?) -> Unit)? = null
-    ) {
-        val noAnimOpts = ActivityOptions.makeCustomAnimation(context, 0, 0).toBundle()
-        try {
-            if (activityStarter != null) {
-                activityStarter(intent, noAnimOpts)
-            } else {
-                context.startActivity(intent, noAnimOpts)
+    /**
+     * Tries each candidate in order until one launches without throwing.
+     * Returns true if a search target was launched, false if all candidates failed.
+     */
+    internal fun <T> tryLaunchCandidates(candidates: List<T>, launcher: (T) -> Unit): Boolean {
+        for (candidate in candidates) {
+            try {
+                launcher(candidate)
+                return true
+            } catch (_: Exception) {
+                // Try next fallback candidate
             }
-        } catch (_: Exception) {
-            Toast.makeText(context, R.string.error_no_lens, Toast.LENGTH_SHORT).show()
         }
+        return false
     }
 
-    fun launchUri(
-        context: Context,
-        uri: Uri,
-        activityStarter: ((Intent, Bundle?) -> Unit)? = null
-    ) {
-        launchResolvedIntent(context, resolveLaunchIntent(context, uri), activityStarter)
+    fun launchCandidateIntents(context: Context, candidates: List<Intent>): Boolean {
+        val noAnimOpts = ActivityOptions.makeCustomAnimation(context, 0, 0).toBundle()
+        val launched = tryLaunchCandidates(candidates) { intent ->
+            context.startActivity(intent, noAnimOpts)
+        }
+        if (!launched) {
+            Toast.makeText(context, R.string.error_no_lens, Toast.LENGTH_SHORT).show()
+        }
+        return launched
+    }
+
+    fun launchUri(context: Context, uri: Uri) {
+        launchCandidateIntents(context, resolveCandidateIntents(context, uri))
     }
 
     fun clearCache(context: Context) {
