@@ -17,6 +17,8 @@ import com.circlelens.app.ui.CircleOverlayContainer
 import com.circlelens.app.ui.SelectionRequest
 import com.circlelens.app.ui.TapObjectDetector
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.min
 
@@ -33,6 +35,7 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
 
     @Volatile
     private var isDestroyed = false
+    private val launchGate = SessionLaunchGate()
 
     override fun onCreate() {
         super.onCreate()
@@ -54,10 +57,13 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
             context = context,
             onSelectionReady = { request ->
                 if (isDestroyed || ioExecutor.isShutdown) return@CircleOverlayContainer
+                val token = launchGate.acquireToken()
                 ioExecutor.execute {
-                    val candidates = processSelectionOffThread(request)
+                    if (isDestroyed || !launchGate.isTokenCurrent(token)) return@execute
+                    val candidates = processSelectionOffThread(request, token)
+                    if (isDestroyed || !launchGate.isTokenCurrent(token)) return@execute
                     mainHandler.post {
-                        if (isDestroyed) return@post
+                        if (isDestroyed || !launchGate.tryCommitLaunch(token)) return@post
                         if (candidates.isNotEmpty()) {
                             LensLauncher.launchCandidateIntents(context, candidates)
                         } else {
@@ -79,9 +85,10 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
         return view
     }
 
-    private fun processSelectionOffThread(req: SelectionRequest): List<android.content.Intent> {
+    private fun processSelectionOffThread(req: SelectionRequest, token: Long): List<android.content.Intent> {
         val rawBmp = req.screenshot
         if (rawBmp.isRecycled || req.viewWidth <= 0 || req.viewHeight <= 0) return emptyList()
+        if (!launchGate.isTokenCurrent(token)) return emptyList()
 
         val isHardware = rawBmp.config == Bitmap.Config.HARDWARE
         val softwareBmp = if (isHardware) {
@@ -92,6 +99,7 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
 
         var cropped: Bitmap? = null
         return try {
+            if (!launchGate.isTokenCurrent(token)) return emptyList()
             val rect: RectF = req.rect ?: TapObjectDetector.detectAt(
                 tapX = req.tapX,
                 tapY = req.tapY,
@@ -112,8 +120,10 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
                 bmpH = softwareBmp.height
             ) ?: return emptyList()
 
+            if (!launchGate.isTokenCurrent(token)) return emptyList()
             cropped = Bitmap.createBitmap(softwareBmp, bounds[0], bounds[1], bounds[2], bounds[3])
             val uri = LensLauncher.writeTempCrop(context, cropped) ?: return emptyList()
+            if (!launchGate.isTokenCurrent(token)) return emptyList()
             LensLauncher.resolveCandidateIntents(context, uri)
         } catch (_: Exception) {
             emptyList()
@@ -127,6 +137,7 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
 
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
+        launchGate.beginSession()
         // Never block main thread with disk I/O during overlay launch
     }
 
@@ -151,19 +162,52 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
 
     override fun onHide() {
         super.onHide()
+        launchGate.cancelActive()
+        mainHandler.removeCallbacksAndMessages(null)
         overlayView?.clear()
     }
 
     override fun onDestroy() {
         isDestroyed = true
+        launchGate.cancelActive()
         mainHandler.removeCallbacksAndMessages(null)
         ioExecutor.shutdown()
         super.onDestroy()
     }
 
     private fun windUp() {
+        launchGate.cancelActive()
+        mainHandler.removeCallbacksAndMessages(null)
         overlayView?.clear()
         finish()
+    }
+
+    /**
+     * Thread-safe generation gate preventing stale launches after dismiss/hide/re-show
+     * and preventing duplicate launches within the same session generation.
+     */
+    internal class SessionLaunchGate {
+        private val generation = AtomicLong(0L)
+        private val launched = AtomicBoolean(false)
+
+        fun beginSession(): Long {
+            launched.set(false)
+            return generation.incrementAndGet()
+        }
+
+        fun acquireToken(): Long = generation.get()
+
+        fun isTokenCurrent(token: Long): Boolean = generation.get() == token
+
+        fun tryCommitLaunch(token: Long): Boolean {
+            if (generation.get() != token) return false
+            return launched.compareAndSet(false, true) && generation.get() == token
+        }
+
+        fun cancelActive() {
+            generation.incrementAndGet()
+            launched.set(false)
+        }
     }
 
     companion object {

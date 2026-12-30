@@ -165,4 +165,25 @@ class CircleLensCoreTest {
             )
         )
     }
+
+    @Test
+    fun sessionLaunchGate_blocksStaleLaunchAfterDismissOrReshow() {
+        val gate = CircleLensSession.SessionLaunchGate()
+        gate.beginSession()
+        val firstToken = gate.acquireToken()
+        assertTrue(gate.isTokenCurrent(firstToken))
+
+        // User dismisses while crop/encode is still running on ioExecutor
+        gate.cancelActive()
+        assertFalse("In-flight token must be invalidated after dismiss", gate.isTokenCurrent(firstToken))
+        assertFalse("Dismissed token must not commit launch", gate.tryCommitLaunch(firstToken))
+
+        // New session starts (recircle)
+        gate.beginSession()
+        val secondToken = gate.acquireToken()
+        assertTrue(gate.isTokenCurrent(secondToken))
+        assertFalse("Old token must still be rejected in new session", gate.tryCommitLaunch(firstToken))
+        assertTrue("New session token should commit once", gate.tryCommitLaunch(secondToken))
+        assertFalse("Duplicate commit in same session must be rejected", gate.tryCommitLaunch(secondToken))
+    }
 }
