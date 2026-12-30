@@ -1,6 +1,7 @@
 package com.circlelens.app
 
 import com.circlelens.app.lens.LensLauncher
+import com.circlelens.app.service.CircleLensSession
 import com.circlelens.app.ui.TapObjectDetector
 import com.circlelens.app.update.AppUpdater
 import org.junit.Assert.assertEquals
@@ -116,5 +117,52 @@ class CircleLensCoreTest {
             throw RuntimeException("failed")
         }
         assertFalse(ok)
+    }
+
+    @Test
+    fun cropBounds_scalesAndClampsSyntheticSelections() {
+        // Normal selection on 1080x2400 view mapping to 1440x3200 bitmap
+        val normal = CircleLensSession.computeCropBounds(
+            rectLeft = 108f, rectTop = 240f, rectRight = 540f, rectBottom = 1200f,
+            viewW = 1080, viewH = 2400, bmpW = 1440, bmpH = 3200
+        )
+        assertNotNull(normal)
+        assertEquals(144, normal!![0])
+        assertEquals(320, normal[1])
+        assertEquals(576, normal[2])
+        assertEquals(1280, normal[3])
+
+        // Inverted coordinates & out-of-bounds clamping
+        val clamped = CircleLensSession.computeCropBounds(
+            rectLeft = 1200f, rectTop = 2500f, rectRight = -50f, rectBottom = -20f,
+            viewW = 1080, viewH = 2400, bmpW = 1080, bmpH = 2400
+        )
+        assertNotNull(clamped)
+        assertEquals(0, clamped!![0])
+        assertEquals(0, clamped[1])
+        assertEquals(1080, clamped[2])
+        assertEquals(2400, clamped[3])
+    }
+
+    @Test
+    fun cropBounds_rejectsInvalidTinyAndNaNInputs() {
+        assertNull(
+            CircleLensSession.computeCropBounds(
+                10f, 10f, 12f, 12f,
+                viewW = 1080, viewH = 2400, bmpW = 1080, bmpH = 2400
+            )
+        )
+        assertNull(
+            CircleLensSession.computeCropBounds(
+                Float.NaN, 10f, 200f, 200f,
+                viewW = 1080, viewH = 2400, bmpW = 1080, bmpH = 2400
+            )
+        )
+        assertNull(
+            CircleLensSession.computeCropBounds(
+                10f, 10f, 200f, 200f,
+                viewW = 0, viewH = 2400, bmpW = 1080, bmpH = 2400
+            )
+        )
     }
 }

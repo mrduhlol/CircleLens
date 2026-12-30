@@ -3,6 +3,8 @@ name: Build & Release CircleLens APK
 on:
   push:
     branches: [ main ]
+  pull_request:
+    branches: [ main ]
   workflow_dispatch:
 
 permissions:
@@ -33,6 +35,9 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Run Unit Tests
+        run: gradle testDebugUnitTest --no-daemon
+
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon
 
@@ -46,6 +51,7 @@ jobs:
           path: CircleLens.apk
 
       - name: Publish Latest Release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest

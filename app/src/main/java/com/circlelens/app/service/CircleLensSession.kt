@@ -101,25 +101,26 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
                 candidates = emptyList()
             ) ?: return emptyList()
 
-            val scaleX = softwareBmp.width.toFloat() / req.viewWidth.toFloat()
-            val scaleY = softwareBmp.height.toFloat() / req.viewHeight.toFloat()
+            val bounds = computeCropBounds(
+                rectLeft = rect.left,
+                rectTop = rect.top,
+                rectRight = rect.right,
+                rectBottom = rect.bottom,
+                viewW = req.viewWidth,
+                viewH = req.viewHeight,
+                bmpW = softwareBmp.width,
+                bmpH = softwareBmp.height
+            ) ?: return emptyList()
 
-            val left = max(0, (rect.left * scaleX).toInt())
-            val top = max(0, (rect.top * scaleY).toInt())
-            val right = min(softwareBmp.width, (rect.right * scaleX).toInt())
-            val bottom = min(softwareBmp.height, (rect.bottom * scaleY).toInt())
-
-            val cropW = right - left
-            val cropH = bottom - top
-            if (cropW <= 4 || cropH <= 4) return emptyList()
-
-            cropped = Bitmap.createBitmap(softwareBmp, left, top, cropW, cropH)
+            cropped = Bitmap.createBitmap(softwareBmp, bounds[0], bounds[1], bounds[2], bounds[3])
             val uri = LensLauncher.writeTempCrop(context, cropped) ?: return emptyList()
             LensLauncher.resolveCandidateIntents(context, uri)
         } catch (_: Exception) {
             emptyList()
         } finally {
-            cropped?.let { if (!it.isRecycled) it.recycle() }
+            if (cropped != null && cropped !== rawBmp && cropped !== softwareBmp && !cropped.isRecycled) {
+                cropped.recycle()
+            }
             if (isHardware && !softwareBmp.isRecycled) softwareBmp.recycle()
         }
     }
@@ -163,5 +164,44 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
     private fun windUp() {
         overlayView?.clear()
         finish()
+    }
+
+    companion object {
+        /**
+         * Pure JVM-testable crop bounds calculator.
+         * Returns IntArray(left, top, width, height) in bitmap pixel coordinates,
+         * or null if inputs are invalid (NaN, non-positive dimensions, or <= 4px crop).
+         */
+        internal fun computeCropBounds(
+            rectLeft: Float,
+            rectTop: Float,
+            rectRight: Float,
+            rectBottom: Float,
+            viewW: Int,
+            viewH: Int,
+            bmpW: Int,
+            bmpH: Int
+        ): IntArray? {
+            if (viewW <= 0 || viewH <= 0 || bmpW <= 0 || bmpH <= 0) return null
+            if (rectLeft.isNaN() || rectTop.isNaN() || rectRight.isNaN() || rectBottom.isNaN()) return null
+
+            val normL = min(rectLeft, rectRight)
+            val normR = max(rectLeft, rectRight)
+            val normT = min(rectTop, rectBottom)
+            val normB = max(rectTop, rectBottom)
+
+            val scaleX = bmpW.toFloat() / viewW.toFloat()
+            val scaleY = bmpH.toFloat() / viewH.toFloat()
+
+            val left = (normL * scaleX).toInt().coerceIn(0, bmpW)
+            val top = (normT * scaleY).toInt().coerceIn(0, bmpH)
+            val right = (normR * scaleX).toInt().coerceIn(0, bmpW)
+            val bottom = (normB * scaleY).toInt().coerceIn(0, bmpH)
+
+            val cropW = right - left
+            val cropH = bottom - top
+            if (cropW <= 4 || cropH <= 4) return null
+            return intArrayOf(left, top, cropW, cropH)
+        }
     }
 }

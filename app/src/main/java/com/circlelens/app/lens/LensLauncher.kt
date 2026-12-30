@@ -101,16 +101,17 @@ object LensLauncher {
             }
         }
 
-        // 2. Package-scoped Google Lens / Google App fallback
-        val targetPackage = resolveTargetPackage(pm)
-        if (targetPackage != null) {
-            val pkgIntent = Intent(baseIntent).setPackage(targetPackage)
-            context.grantUriPermission(
-                targetPackage,
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
-            candidates.add(pkgIntent)
+        // 2. Package-scoped Google Lens / Google App fallbacks (verify each actually resolves)
+        for (pkg in listOf(PKG_GOOGLE_LENS, PKG_GOOGLE_APP)) {
+            val pkgIntent = Intent(baseIntent).setPackage(pkg)
+            if (pm.resolveActivity(pkgIntent, 0) != null) {
+                context.grantUriPermission(
+                    pkg,
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+                candidates.add(pkgIntent)
+            }
         }
 
         // 3. Final fallback: system chooser
