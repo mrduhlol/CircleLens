@@ -37,7 +37,7 @@ object AppUpdater {
     private const val UPDATE_DIR = "update"
 
     private val executor = Executors.newSingleThreadExecutor()
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val isDownloading = AtomicBoolean(false)
 
     fun getCurrentVersionName(context: Context): String {
