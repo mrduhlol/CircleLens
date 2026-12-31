@@ -21,6 +21,7 @@ import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.circlelens.app.R
+import com.circlelens.app.service.PreviewOwnership
 import kotlin.math.max
 
 /**
@@ -44,10 +45,10 @@ class CircleOverlayContainer(
     private val openInLensBtn: TextView
     private val recircleBtn: TextView
 
-    private var previewBitmap: Bitmap? = null
+    private val previewOwnership = PreviewOwnership<Bitmap>()
     private var sheetDragStartRawY = 0f
     private var sheetDragging = false
-    private var onOpenInLensAction: (() -> Unit)? = null
+    private var onOpenInLensAction: ((Bitmap) -> Unit)? = null
     private var onRecircleAction: (() -> Unit)? = null
 
     init {
@@ -295,7 +296,15 @@ class CircleOverlayContainer(
                 null
             )
             setOnClickListener {
-                onOpenInLensAction?.invoke()
+                val action = onOpenInLensAction ?: return@setOnClickListener
+                val owned = previewOwnership.take() ?: return@setOnClickListener
+                // Transfer the bitmap out of UI ownership before queuing background export.
+                // A swipe/recircle can now clear the sheet without recycling an in-flight bitmap.
+                previewImage.setImageDrawable(null)
+                onOpenInLensAction = null
+                isEnabled = false
+                text = "Opening Lens…"
+                action(owned)
             }
         }
         previewSheet.addView(
@@ -402,11 +411,13 @@ class CircleOverlayContainer(
 
     fun showPreviewSheet(
         cropped: Bitmap,
-        onOpenInLens: () -> Unit,
+        onOpenInLens: (Bitmap) -> Unit,
         onRecircle: () -> Unit
     ) {
         recyclePreviewBitmap()
-        previewBitmap = cropped
+        previewOwnership.replace(cropped) { if (!it.isRecycled) it.recycle() }
+        openInLensBtn.isEnabled = true
+        openInLensBtn.text = "Open in Lens"
         onOpenInLensAction = onOpenInLens
         onRecircleAction = onRecircle
         previewImage.setImageBitmap(cropped)
@@ -436,8 +447,7 @@ class CircleOverlayContainer(
 
     private fun recyclePreviewBitmap() {
         previewImage.setImageDrawable(null)
-        previewBitmap?.let { if (!it.isRecycled) it.recycle() }
-        previewBitmap = null
+        previewOwnership.discard { if (!it.isRecycled) it.recycle() }
     }
 
     fun clear() {

@@ -105,15 +105,12 @@ object LensLauncher {
         val candidates = ArrayList<Intent>(4)
         val pm = context.packageManager
 
+        // Resolve without granting candidate packages access. The selected launch receives
+        // the temporary read grant from the intent flags and ClipData only when started.
         // 1. Direct Google Lens share activities (fastest, skips any picker)
         for (component in directLensComponents) {
             val directIntent = Intent(baseIntent).setComponent(component)
             if (pm.resolveActivity(directIntent, 0) != null) {
-                context.grantUriPermission(
-                    component.packageName,
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
                 candidates.add(directIntent)
             }
         }
@@ -122,11 +119,6 @@ object LensLauncher {
         for (pkg in listOf(PKG_GOOGLE_LENS, PKG_GOOGLE_APP)) {
             val pkgIntent = Intent(baseIntent).setPackage(pkg)
             if (pm.resolveActivity(pkgIntent, 0) != null) {
-                context.grantUriPermission(
-                    pkg,
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
                 candidates.add(pkgIntent)
             }
         }

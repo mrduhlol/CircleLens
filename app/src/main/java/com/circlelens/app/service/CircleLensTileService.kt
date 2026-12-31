@@ -1,5 +1,6 @@
 package com.circlelens.app.service
 
+import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Intent
@@ -30,6 +31,7 @@ class CircleLensTileService : TileService() {
         }
     }
 
+    @SuppressLint("StartActivityAndCollapseDeprecated")
     override fun onClick() {
         super.onClick()
         val isActive = VoiceInteractionService.isActiveService(
