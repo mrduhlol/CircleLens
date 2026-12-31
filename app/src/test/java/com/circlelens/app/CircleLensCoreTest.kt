@@ -2,6 +2,7 @@ package com.circlelens.app
 
 import com.circlelens.app.lens.LensLauncher
 import com.circlelens.app.service.CircleLensSession
+import com.circlelens.app.service.SessionLaunchGate
 import com.circlelens.app.ui.CircleOverlayContainer
 import com.circlelens.app.ui.CircleOverlayView
 import com.circlelens.app.ui.TapObjectDetector
@@ -170,7 +171,7 @@ class CircleLensCoreTest {
 
     @Test
     fun sessionLaunchGate_blocksStaleLaunchAfterDismissOrReshow() {
-        val gate = CircleLensSession.SessionLaunchGate()
+        val gate = SessionLaunchGate()
         gate.beginSession()
         val firstToken = gate.acquireToken()
         assertTrue(gate.isTokenCurrent(firstToken))
@@ -223,7 +224,7 @@ class CircleLensCoreTest {
             }
         }
 
-        val gate = CircleLensSession.SessionLaunchGate()
+        val gate = SessionLaunchGate()
         val dispatched = mutableListOf<String>()
 
         // Session 1: Tap on embedded image -> detect -> crop bounds -> cancel BEFORE dispatch
@@ -313,7 +314,7 @@ class CircleLensCoreTest {
 
     @Test
     fun previewSheetFlow_noExternalLaunchUntilExplicitOpenAndRecircleInvalidatesStaleWork() {
-        val gate = CircleLensSession.SessionLaunchGate()
+        val gate = SessionLaunchGate()
         val launched = mutableListOf<String>()
 
         // 1. User circles -> crop ready -> preview sheet shown (NO external launch yet)

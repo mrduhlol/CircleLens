@@ -33,7 +33,8 @@ import kotlin.math.max
 class CircleOverlayContainer(
     context: Context,
     onSelectionReady: (SelectionRequest) -> Unit,
-    private val onDismiss: () -> Unit
+    private val onDismiss: () -> Unit,
+    onSelectionInvalidated: () -> Unit
 ) : FrameLayout(context) {
 
     private val density = resources.displayMetrics.density
@@ -48,8 +49,9 @@ class CircleOverlayContainer(
     private val previewOwnership = PreviewOwnership<Bitmap>()
     private var sheetDragStartRawY = 0f
     private var sheetDragging = false
+    private var sheetDragStartTranslationY = 0f
+    private val sheetCancellation = PreviewSheetCancellation(onSelectionInvalidated)
     private var onOpenInLensAction: ((Bitmap) -> Unit)? = null
-    private var onRecircleAction: (() -> Unit)? = null
 
     init {
         isFocusableInTouchMode = true
@@ -247,10 +249,11 @@ class CircleOverlayContainer(
             setTextColor(Color.parseColor("#99F6E4"))
             setPadding(px(10), px(6), px(10), px(6))
             setOnClickListener {
-                hidePreviewSheet()
-                overlayView.resetSelectionForRecircle()
-                showDock(animated = true)
-                onRecircleAction?.invoke()
+                sheetCancellation.recircle {
+                    hidePreviewSheet()
+                    overlayView.resetSelectionForRecircle()
+                    showDock(animated = true)
+                }
             }
         }
         headerRow.addView(
@@ -317,15 +320,16 @@ class CircleOverlayContainer(
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     v.animate().cancel()
-                    sheetDragStartRawY = event.rawY - v.translationY
+                    sheetDragStartRawY = event.rawY
+                    sheetDragStartTranslationY = v.translationY
                     sheetDragging = true
                     true
                 }
 
                 MotionEvent.ACTION_MOVE -> {
                     if (sheetDragging) {
-                        val dy = (event.rawY - sheetDragStartRawY).coerceAtLeast(0f)
-                        v.translationY = dy
+                        val dy = event.rawY - sheetDragStartRawY
+                        v.translationY = (sheetDragStartTranslationY + dy).coerceAtLeast(0f)
                     }
                     true
                 }
@@ -333,8 +337,9 @@ class CircleOverlayContainer(
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (sheetDragging) {
                         sheetDragging = false
-                        val dismiss = shouldDismissSheet(
-                            dragDyPx = v.translationY,
+                        val dismiss = sheetCancellation.finishSwipe(
+                            released = event.actionMasked == MotionEvent.ACTION_UP,
+                            dragDyPx = event.rawY - sheetDragStartRawY,
                             sheetHeightPx = v.height.toFloat(),
                             minDismissPx = 68f * density
                         )
@@ -411,15 +416,13 @@ class CircleOverlayContainer(
 
     fun showPreviewSheet(
         cropped: Bitmap,
-        onOpenInLens: (Bitmap) -> Unit,
-        onRecircle: () -> Unit
+        onOpenInLens: (Bitmap) -> Unit
     ) {
         recyclePreviewBitmap()
         previewOwnership.replace(cropped) { if (!it.isRecycled) it.recycle() }
         openInLensBtn.isEnabled = true
         openInLensBtn.text = "Open in Lens"
         onOpenInLensAction = onOpenInLens
-        onRecircleAction = onRecircle
         previewImage.setImageBitmap(cropped)
 
         hideDock()
@@ -437,11 +440,11 @@ class CircleOverlayContainer(
 
     fun hidePreviewSheet() {
         previewSheet.animate().cancel()
+        sheetDragging = false
         previewSheet.visibility = View.GONE
         previewSheet.translationY = 0f
         previewSheet.alpha = 1f
         onOpenInLensAction = null
-        onRecircleAction = null
         recyclePreviewBitmap()
     }
 
@@ -518,10 +521,7 @@ class CircleOverlayContainer(
             sheetHeightPx: Float,
             minDismissPx: Float
         ): Boolean {
-            if (dragDyPx <= 0f) return false
-            val proportional = if (sheetHeightPx > 0f) sheetHeightPx * 0.25f else minDismissPx
-            val threshold = minOf(minDismissPx, proportional)
-            return dragDyPx >= threshold
+            return PreviewSheetCancellation.shouldDismiss(dragDyPx, sheetHeightPx, minDismissPx)
         }
     }
 }

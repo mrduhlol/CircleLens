@@ -18,8 +18,6 @@ import com.circlelens.app.ui.SelectionRequest
 import com.circlelens.app.ui.TapObjectDetector
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.min
 
@@ -83,8 +81,7 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
                             // No JPEG, package resolution or third-party grants before explicit tap.
                             overlay.showPreviewSheet(
                                 cropped = preview,
-                                onOpenInLens = { ownedBitmap -> exportExplicitly(ownedBitmap, token) },
-                                onRecircle = { launchGate.beginSession() }
+                                onOpenInLens = { ownedBitmap -> exportExplicitly(ownedBitmap, token) }
                             )
                         } else {
                             if (result.candidates.isEmpty()) {
@@ -102,7 +99,8 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
             },
             onDismiss = {
                 windUp()
-            }
+            },
+            onSelectionInvalidated = { launchGate.cancelActive() }
         )
         overlayView = view
         return view
@@ -281,34 +279,6 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
         launchGate.cancelActive()
         overlayView?.clear()
         finish()
-    }
-
-    /**
-     * Thread-safe generation gate preventing stale launches after dismiss/hide/re-show
-     * and preventing duplicate launches within the same session generation.
-     */
-    internal class SessionLaunchGate {
-        private val generation = AtomicLong(0L)
-        private val launched = AtomicBoolean(false)
-
-        fun beginSession(): Long {
-            launched.set(false)
-            return generation.incrementAndGet()
-        }
-
-        fun acquireToken(): Long = generation.get()
-
-        fun isTokenCurrent(token: Long): Boolean = generation.get() == token
-
-        fun tryCommitLaunch(token: Long): Boolean {
-            if (generation.get() != token) return false
-            return launched.compareAndSet(false, true) && generation.get() == token
-        }
-
-        fun cancelActive() {
-            generation.incrementAndGet()
-            launched.set(false)
-        }
     }
 
     companion object {
