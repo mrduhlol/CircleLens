@@ -143,7 +143,20 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
 
     override fun onHandleAssist(state: AssistState) {
         super.onHandleAssist(state)
-        overlayView?.setAssistStructure(state.assistStructure)
+        val structure = state.assistStructure ?: return
+        if (isDestroyed || ioExecutor.isShutdown) return
+        val token = launchGate.acquireToken()
+        val w = overlayView?.width?.takeIf { it > 0 } ?: context.resources.displayMetrics.widthPixels
+        val h = overlayView?.height?.takeIf { it > 0 } ?: context.resources.displayMetrics.heightPixels
+        ioExecutor.execute {
+            if (isDestroyed || !launchGate.isTokenCurrent(token)) return@execute
+            val candidates = TapObjectDetector.extractCandidates(structure, w, h)
+            mainHandler.post {
+                if (!isDestroyed && launchGate.isTokenCurrent(token)) {
+                    overlayView?.setAssistCandidates(candidates)
+                }
+            }
+        }
     }
 
     override fun onHandleScreenshot(screenshot: Bitmap?) {

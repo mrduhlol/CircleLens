@@ -205,6 +205,10 @@ class CircleOverlayContainer(
         showDock(animated = true)
     }
 
+    fun setAssistCandidates(candidates: List<TapObjectDetector.Candidate>) {
+        overlayView.setAssistCandidates(candidates)
+    }
+
     fun setAssistStructure(structure: AssistStructure?) {
         overlayView.setAssistStructure(structure)
     }

@@ -265,4 +265,39 @@ class CircleLensCoreTest {
         assertTrue("Fallback target should succeed", ok)
         assertEquals(listOf("google_app_ok"), dispatched)
     }
+
+    @Test
+    fun strokeFilter_removesMicroJitterAndAcceptsSmoothMotion() {
+        assertFalse(CircleOverlayView.shouldAcceptStrokePoint(100f, 100f, 101f, 101f, minStepPx = 6f))
+        assertTrue(CircleOverlayView.shouldAcceptStrokePoint(100f, 100f, 107f, 100f, minStepPx = 6f))
+    }
+
+    @Test
+    fun multiScreenSizes_narrowAndLongStrokesProduceValidCrops() {
+        val screens = listOf(
+            Triple(720, 1600, 2.0f),
+            Triple(1080, 2400, 3.0f),
+            Triple(1440, 3120, 3.5f)
+        )
+        for ((w, h, density) in screens) {
+            val minSel = 28f * density
+            val pad = 14f * density
+            // Long narrow horizontal stroke across 70% of screen width
+            val sel = CircleOverlayView.classifyGesture(
+                hasExceededSlop = true,
+                minX = w * 0.15f, minY = h * 0.45f,
+                maxX = w * 0.85f, maxY = h * 0.45f + 4f,
+                minSelectionPx = minSel, cropPaddingPx = pad,
+                viewW = w.toFloat(), viewH = h.toFloat()
+            )
+            assertNotNull("Expected valid selection on ${w}x${h}", sel)
+            val crop = CircleLensSession.computeCropBounds(
+                sel!![0], sel[1], sel[2], sel[3],
+                viewW = w, viewH = h, bmpW = w, bmpH = h
+            )
+            assertNotNull("Expected valid crop bounds on ${w}x${h}", crop)
+            assertTrue("Crop width should be wide on ${w}x${h}", crop!![2] >= (w * 0.65f).toInt())
+            assertTrue("Crop height should expand on ${w}x${h}", crop[3] >= minSel.toInt() - 2)
+        }
+    }
 }
