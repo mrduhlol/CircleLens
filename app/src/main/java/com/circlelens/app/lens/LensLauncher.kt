@@ -30,6 +30,7 @@ object LensLauncher {
 
     private const val PREFS_NAME = "circlelens_prefs"
     private const val KEY_TARGET_MODE = "target_mode"
+    private const val KEY_IN_PLACE_PREVIEW = "in_place_preview"
     const val TARGET_GOOGLE_LENS = "lens"
     const val TARGET_SHARE_SHEET = "chooser"
 
@@ -53,6 +54,22 @@ object LensLauncher {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_TARGET_MODE, mode)
+            .apply()
+    }
+
+    /**
+     * Defaults to true: shows an in-place swipe-to-dismiss local crop preview sheet
+     * inside VoiceInteractionSession instead of immediately launching an external Activity.
+     */
+    fun isInPlacePreviewEnabled(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_IN_PLACE_PREVIEW, true)
+    }
+
+    fun setInPlacePreviewEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_IN_PLACE_PREVIEW, enabled)
             .apply()
     }
 

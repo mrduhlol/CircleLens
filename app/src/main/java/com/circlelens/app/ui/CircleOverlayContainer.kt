@@ -10,6 +10,7 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
@@ -38,6 +39,16 @@ class CircleOverlayContainer(
     private val overlayView: CircleOverlayView
     private val bottomDock: LinearLayout
     private val closeButton: ImageButton
+    private val previewSheet: LinearLayout
+    private val previewImage: ImageView
+    private val openInLensBtn: TextView
+    private val recircleBtn: TextView
+
+    private var previewBitmap: Bitmap? = null
+    private var sheetDragStartRawY = 0f
+    private var sheetDragging = false
+    private var onOpenInLensAction: (() -> Unit)? = null
+    private var onRecircleAction: (() -> Unit)? = null
 
     init {
         isFocusableInTouchMode = true
@@ -175,6 +186,181 @@ class CircleOverlayContainer(
             }
         )
 
+        // Minimal in-place local crop preview bottom sheet (lives inside VoiceInteractionSession)
+        val sheetBg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadii = floatArrayOf(
+                24f * density, 24f * density,
+                24f * density, 24f * density,
+                0f, 0f, 0f, 0f
+            )
+            setColor(Color.parseColor("#F212151B"))
+            setStroke(px(1), Color.parseColor("#24FFFFFF"))
+        }
+        previewSheet = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = sheetBg
+            elevation = 14f * density
+            visibility = View.GONE
+            setPadding(px(20), px(10), px(20), px(24))
+        }
+
+        // Centered drag handle pill
+        val dragHandle = View(context).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 2f * density
+                setColor(Color.parseColor("#55FFFFFF"))
+            }
+        }
+        previewSheet.addView(
+            dragHandle,
+            LinearLayout.LayoutParams(px(36), px(4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = px(12)
+            }
+        )
+
+        // Compact header: explicit "Local crop preview" label + Recircle action
+        val headerRow = FrameLayout(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = px(12)
+            }
+        }
+        val previewLabel = TextView(context).apply {
+            text = "Local crop preview · Swipe down to close"
+            textSize = 12f
+            setTextColor(Color.parseColor("#9AA0A6"))
+        }
+        headerRow.addView(
+            previewLabel,
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.START or Gravity.CENTER_VERTICAL)
+        )
+        recircleBtn = TextView(context).apply {
+            text = "Recircle"
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(Color.parseColor("#99F6E4"))
+            setPadding(px(10), px(6), px(10), px(6))
+            setOnClickListener {
+                hidePreviewSheet()
+                overlayView.resetSelectionForRecircle()
+                showDock(animated = true)
+                onRecircleAction?.invoke()
+            }
+        }
+        headerRow.addView(
+            recircleBtn,
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL)
+        )
+        previewSheet.addView(headerRow)
+
+        // Cropped image preview container
+        previewImage = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            adjustViewBounds = true
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#1C2028"))
+                cornerRadius = 14f * density
+            }
+            setPadding(px(6), px(6), px(6), px(6))
+            contentDescription = "Cropped selection preview"
+        }
+        previewSheet.addView(
+            previewImage,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, px(156)).apply {
+                bottomMargin = px(14)
+            }
+        )
+
+        // Explicit "Open in Lens" button — external search ONLY launches when user taps this
+        val lensBtnBg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 22f * density
+            setColor(Color.parseColor("#2DD4BF"))
+        }
+        openInLensBtn = TextView(context).apply {
+            text = "Open in Lens"
+            textSize = 14.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(Color.parseColor("#0B1314"))
+            gravity = Gravity.CENTER
+            setPadding(px(20), px(12), px(20), px(12))
+            background = RippleDrawable(
+                ColorStateList.valueOf(Color.parseColor("#33000000")),
+                lensBtnBg,
+                null
+            )
+            setOnClickListener {
+                onOpenInLensAction?.invoke()
+            }
+        }
+        previewSheet.addView(
+            openInLensBtn,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+
+        // Finger-following vertical swipe-down dismissal on the sheet
+        previewSheet.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.animate().cancel()
+                    sheetDragStartRawY = event.rawY - v.translationY
+                    sheetDragging = true
+                    true
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    if (sheetDragging) {
+                        val dy = (event.rawY - sheetDragStartRawY).coerceAtLeast(0f)
+                        v.translationY = dy
+                    }
+                    true
+                }
+
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (sheetDragging) {
+                        sheetDragging = false
+                        val dismiss = shouldDismissSheet(
+                            dragDyPx = v.translationY,
+                            sheetHeightPx = v.height.toFloat(),
+                            minDismissPx = 68f * density
+                        )
+                        if (dismiss) {
+                            v.animate()
+                                .translationY(v.height.toFloat() + px(32))
+                                .alpha(0f)
+                                .setDuration(140L)
+                                .setInterpolator(DecelerateInterpolator())
+                                .withEndAction {
+                                    hidePreviewSheet()
+                                    onDismiss()
+                                }
+                                .start()
+                        } else {
+                            v.animate()
+                                .translationY(0f)
+                                .alpha(1f)
+                                .setDuration(150L)
+                                .setInterpolator(DecelerateInterpolator())
+                                .start()
+                        }
+                    }
+                    true
+                }
+
+                else -> false
+            }
+        }
+
+        addView(
+            previewSheet,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM)
+        )
+
         // Respect system bars & display cutouts on all DPIs
         ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
             val bars = insets.getInsets(
@@ -187,6 +373,7 @@ class CircleOverlayContainer(
             (bottomDock.layoutParams as LayoutParams).apply {
                 bottomMargin = max(bars.bottom, px(16)) + px(18)
             }
+            previewSheet.setPadding(px(20), px(10), px(20), max(bars.bottom, px(16)) + px(14))
             requestLayout()
             insets
         }
@@ -213,9 +400,50 @@ class CircleOverlayContainer(
         overlayView.setAssistStructure(structure)
     }
 
+    fun showPreviewSheet(
+        cropped: Bitmap,
+        onOpenInLens: () -> Unit,
+        onRecircle: () -> Unit
+    ) {
+        recyclePreviewBitmap()
+        previewBitmap = cropped
+        onOpenInLensAction = onOpenInLens
+        onRecircleAction = onRecircle
+        previewImage.setImageBitmap(cropped)
+
+        hideDock()
+        previewSheet.animate().cancel()
+        previewSheet.visibility = View.VISIBLE
+        previewSheet.alpha = 0f
+        previewSheet.translationY = 120f * density
+        previewSheet.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(180L)
+            .setInterpolator(DecelerateInterpolator())
+            .start()
+    }
+
+    fun hidePreviewSheet() {
+        previewSheet.animate().cancel()
+        previewSheet.visibility = View.GONE
+        previewSheet.translationY = 0f
+        previewSheet.alpha = 1f
+        onOpenInLensAction = null
+        onRecircleAction = null
+        recyclePreviewBitmap()
+    }
+
+    private fun recyclePreviewBitmap() {
+        previewImage.setImageDrawable(null)
+        previewBitmap?.let { if (!it.isRecycled) it.recycle() }
+        previewBitmap = null
+    }
+
     fun clear() {
         bottomDock.animate().cancel()
         closeButton.animate().cancel()
+        hidePreviewSheet()
         overlayView.clear()
     }
 
@@ -270,4 +498,20 @@ class CircleOverlayContainer(
     }
 
     private fun px(dp: Int): Int = (dp * density).toInt()
+
+    companion object {
+        /**
+         * Pure JVM-testable swipe-down dismiss threshold for the in-place preview sheet.
+         */
+        internal fun shouldDismissSheet(
+            dragDyPx: Float,
+            sheetHeightPx: Float,
+            minDismissPx: Float
+        ): Boolean {
+            if (dragDyPx <= 0f) return false
+            val proportional = if (sheetHeightPx > 0f) sheetHeightPx * 0.25f else minDismissPx
+            val threshold = minOf(minDismissPx, proportional)
+            return dragDyPx >= threshold
+        }
+    }
 }

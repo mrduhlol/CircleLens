@@ -165,6 +165,13 @@ class CircleOverlayView(
         assistCandidates = TapObjectDetector.extractCandidates(structure, w, h)
     }
 
+    fun resetSelectionForRecircle() {
+        spotlightAnimator?.cancel()
+        spotlightAnimator = null
+        resetStroke()
+        invalidate()
+    }
+
     fun clear() {
         stopAnimations()
         screenshot = null

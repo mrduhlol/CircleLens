@@ -52,28 +52,63 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
         }
     }
 
+    private data class CropResult(
+        val previewBitmap: Bitmap?,
+        val candidates: List<android.content.Intent>
+    )
+
     override fun onCreateContentView(): View {
         val view = CircleOverlayContainer(
             context = context,
             onSelectionReady = { request ->
                 if (isDestroyed || ioExecutor.isShutdown) return@CircleOverlayContainer
                 val token = launchGate.acquireToken()
+                val inPlacePreview = LensLauncher.isInPlacePreviewEnabled(context)
                 ioExecutor.execute {
                     if (isDestroyed || !launchGate.isTokenCurrent(token)) return@execute
-                    val candidates = processSelectionOffThread(request, token)
-                    if (isDestroyed || !launchGate.isTokenCurrent(token)) return@execute
+                    val result = processSelectionOffThread(request, token, keepPreviewBitmap = inPlacePreview)
+                    if (isDestroyed || !launchGate.isTokenCurrent(token)) {
+                        result.previewBitmap?.let { if (!it.isRecycled) it.recycle() }
+                        return@execute
+                    }
                     mainHandler.post {
-                        if (isDestroyed || !launchGate.tryCommitLaunch(token)) return@post
-                        if (candidates.isNotEmpty()) {
-                            LensLauncher.launchCandidateIntents(context, candidates)
-                        } else {
+                        if (isDestroyed || !launchGate.isTokenCurrent(token)) {
+                            result.previewBitmap?.let { if (!it.isRecycled) it.recycle() }
+                            return@post
+                        }
+                        if (result.candidates.isEmpty()) {
+                            result.previewBitmap?.let { if (!it.isRecycled) it.recycle() }
                             Toast.makeText(
                                 context,
                                 "Could not capture selection — try circling a larger area.",
                                 Toast.LENGTH_SHORT
                             ).show()
+                            windUp()
+                            return@post
                         }
-                        windUp()
+
+                        if (inPlacePreview && result.previewBitmap != null && !result.previewBitmap.isRecycled) {
+                            // Default: show lightweight local crop preview sheet IN PLACE (zero external launch)
+                            overlayView?.showPreviewSheet(
+                                cropped = result.previewBitmap,
+                                onOpenInLens = {
+                                    if (!isDestroyed && launchGate.tryCommitLaunch(token)) {
+                                        LensLauncher.launchCandidateIntents(context, result.candidates)
+                                        windUp()
+                                    }
+                                },
+                                onRecircle = {
+                                    launchGate.beginSession()
+                                }
+                            )
+                        } else {
+                            // Optional Instant Google Lens mode
+                            result.previewBitmap?.let { if (!it.isRecycled) it.recycle() }
+                            if (launchGate.tryCommitLaunch(token)) {
+                                LensLauncher.launchCandidateIntents(context, result.candidates)
+                                windUp()
+                            }
+                        }
                     }
                 }
             },
@@ -85,21 +120,28 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
         return view
     }
 
-    private fun processSelectionOffThread(req: SelectionRequest, token: Long): List<android.content.Intent> {
+    private fun processSelectionOffThread(
+        req: SelectionRequest,
+        token: Long,
+        keepPreviewBitmap: Boolean
+    ): CropResult {
         val rawBmp = req.screenshot
-        if (rawBmp.isRecycled || req.viewWidth <= 0 || req.viewHeight <= 0) return emptyList()
-        if (!launchGate.isTokenCurrent(token)) return emptyList()
+        if (rawBmp.isRecycled || req.viewWidth <= 0 || req.viewHeight <= 0) {
+            return CropResult(null, emptyList())
+        }
+        if (!launchGate.isTokenCurrent(token)) return CropResult(null, emptyList())
 
         val isHardware = rawBmp.config == Bitmap.Config.HARDWARE
         val softwareBmp = if (isHardware) {
-            rawBmp.copy(Bitmap.Config.ARGB_8888, false) ?: return emptyList()
+            rawBmp.copy(Bitmap.Config.ARGB_8888, false) ?: return CropResult(null, emptyList())
         } else {
             rawBmp
         }
 
         var cropped: Bitmap? = null
+        var ownedPreview: Bitmap? = null
         return try {
-            if (!launchGate.isTokenCurrent(token)) return emptyList()
+            if (!launchGate.isTokenCurrent(token)) return CropResult(null, emptyList())
             val rect: RectF = req.rect ?: TapObjectDetector.detectAt(
                 tapX = req.tapX,
                 tapY = req.tapY,
@@ -107,7 +149,7 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
                 viewH = req.viewHeight,
                 bitmap = softwareBmp,
                 candidates = emptyList()
-            ) ?: return emptyList()
+            ) ?: return CropResult(null, emptyList())
 
             val bounds = computeCropBounds(
                 rectLeft = rect.left,
@@ -118,18 +160,28 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
                 viewH = req.viewHeight,
                 bmpW = softwareBmp.width,
                 bmpH = softwareBmp.height
-            ) ?: return emptyList()
+            ) ?: return CropResult(null, emptyList())
 
-            if (!launchGate.isTokenCurrent(token)) return emptyList()
+            if (!launchGate.isTokenCurrent(token)) return CropResult(null, emptyList())
             cropped = Bitmap.createBitmap(softwareBmp, bounds[0], bounds[1], bounds[2], bounds[3])
-            val uri = LensLauncher.writeTempCrop(context, cropped) ?: return emptyList()
-            if (!launchGate.isTokenCurrent(token)) return emptyList()
-            LensLauncher.resolveCandidateIntents(context, uri)
+            val uri = LensLauncher.writeTempCrop(context, cropped) ?: return CropResult(null, emptyList())
+            if (!launchGate.isTokenCurrent(token)) return CropResult(null, emptyList())
+            val candidates = LensLauncher.resolveCandidateIntents(context, uri)
+            if (keepPreviewBitmap && candidates.isNotEmpty()) {
+                // Ensure preview bitmap is an independent copy so recycling never touches rawBmp
+                ownedPreview = if (cropped === rawBmp || cropped === softwareBmp) {
+                    cropped.copy(Bitmap.Config.ARGB_8888, false)
+                } else {
+                    cropped.also { cropped = null }
+                }
+            }
+            CropResult(ownedPreview, candidates)
         } catch (_: Exception) {
-            emptyList()
+            ownedPreview?.let { if (!it.isRecycled) it.recycle() }
+            CropResult(null, emptyList())
         } finally {
-            if (cropped != null && cropped !== rawBmp && cropped !== softwareBmp && !cropped.isRecycled) {
-                cropped.recycle()
+            if (cropped != null && cropped !== rawBmp && cropped !== softwareBmp && !cropped!!.isRecycled) {
+                cropped!!.recycle()
             }
             if (isHardware && !softwareBmp.isRecycled) softwareBmp.recycle()
         }

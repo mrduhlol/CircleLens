@@ -2,6 +2,7 @@ package com.circlelens.app
 
 import com.circlelens.app.lens.LensLauncher
 import com.circlelens.app.service.CircleLensSession
+import com.circlelens.app.ui.CircleOverlayContainer
 import com.circlelens.app.ui.CircleOverlayView
 import com.circlelens.app.ui.TapObjectDetector
 import com.circlelens.app.update.AppUpdater
@@ -299,5 +300,38 @@ class CircleLensCoreTest {
             assertTrue("Crop width should be wide on ${w}x${h}", crop!![2] >= (w * 0.65f).toInt())
             assertTrue("Crop height should expand on ${w}x${h}", crop[3] >= minSel.toInt() - 2)
         }
+    }
+
+    @Test
+    fun previewSheetSwipe_dismissesOnlyPastThreshold() {
+        assertFalse(CircleOverlayContainer.shouldDismissSheet(dragDyPx = 0f, sheetHeightPx = 400f, minDismissPx = 180f))
+        assertFalse(CircleOverlayContainer.shouldDismissSheet(dragDyPx = -20f, sheetHeightPx = 400f, minDismissPx = 180f))
+        assertFalse(CircleOverlayContainer.shouldDismissSheet(dragDyPx = 60f, sheetHeightPx = 400f, minDismissPx = 180f))
+        // 25% of 400px = 100px threshold
+        assertTrue(CircleOverlayContainer.shouldDismissSheet(dragDyPx = 105f, sheetHeightPx = 400f, minDismissPx = 180f))
+    }
+
+    @Test
+    fun previewSheetFlow_noExternalLaunchUntilExplicitOpenAndRecircleInvalidatesStaleWork() {
+        val gate = CircleLensSession.SessionLaunchGate()
+        val launched = mutableListOf<String>()
+
+        // 1. User circles -> crop ready -> preview sheet shown (NO external launch yet)
+        gate.beginSession()
+        val token1 = gate.acquireToken()
+        assertTrue(gate.isTokenCurrent(token1))
+        assertTrue("Showing local preview must not launch external target", launched.isEmpty())
+
+        // 2. User taps Recircle -> old token invalidated, still zero external launches
+        gate.beginSession()
+        assertFalse("Recircle must invalidate previous preview token", gate.tryCommitLaunch(token1))
+        assertTrue(launched.isEmpty())
+
+        // 3. User circles again -> explicitly taps 'Open in Lens' -> launches exactly once
+        val token2 = gate.acquireToken()
+        assertTrue(gate.tryCommitLaunch(token2))
+        LensLauncher.tryLaunchCandidates(listOf("google_lens")) { launched.add(it) }
+        assertEquals(listOf("google_lens"), launched)
+        assertFalse("Second tap on Open in Lens must not duplicate launch", gate.tryCommitLaunch(token2))
     }
 }

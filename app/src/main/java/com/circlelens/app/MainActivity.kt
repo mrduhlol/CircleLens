@@ -251,13 +251,19 @@ class MainActivity : AppCompatActivity() {
     private fun showSettingsMenu(anchor: View) {
         val popup = PopupMenu(this, anchor)
         popup.menu.add(0, 1, 0, "App icon")
-        popup.menu.add(0, 2, 1, "Search target")
-        popup.menu.add(0, 3, 2, "Check for updates")
-        popup.menu.add(0, 4, 3, "About")
+        popup.menu.add(0, 5, 1, "Selection behavior")
+        popup.menu.add(0, 2, 2, "Search target")
+        popup.menu.add(0, 3, 3, "Check for updates")
+        popup.menu.add(0, 4, 4, "About")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> {
                     showIconPickerDialog()
+                    true
+                }
+
+                5 -> {
+                    showSelectionBehaviorDialog()
                     true
                 }
 
@@ -373,6 +379,22 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("Cancel", null)
             .create()
         dialog.show()
+    }
+
+    private fun showSelectionBehaviorDialog() {
+        val options = arrayOf(
+            "In-place preview sheet (swipe down to close)",
+            "Instant Google Lens handoff"
+        )
+        val current = if (LensLauncher.isInPlacePreviewEnabled(this)) 0 else 1
+        AlertDialog.Builder(this)
+            .setTitle("Selection Behavior")
+            .setSingleChoiceItems(options, current) { dialog, which ->
+                LensLauncher.setInPlacePreviewEnabled(this, which == 0)
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun showTargetPickerDialog() {
