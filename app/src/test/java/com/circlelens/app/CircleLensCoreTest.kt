@@ -2,6 +2,7 @@ package com.circlelens.app
 
 import com.circlelens.app.lens.LensLauncher
 import com.circlelens.app.service.CircleLensSession
+import com.circlelens.app.ui.CircleOverlayView
 import com.circlelens.app.ui.TapObjectDetector
 import com.circlelens.app.update.AppUpdater
 import org.junit.Assert.assertEquals
@@ -185,5 +186,83 @@ class CircleLensCoreTest {
         assertFalse("Old token must still be rejected in new session", gate.tryCommitLaunch(firstToken))
         assertTrue("New session token should commit once", gate.tryCommitLaunch(secondToken))
         assertFalse("Duplicate commit in same session must be rejected", gate.tryCommitLaunch(secondToken))
+    }
+
+    @Test
+    fun gestureClassifier_treatsHorizontalUnderlineAsSelectionNotTap() {
+        // Wide horizontal underline (240px wide, 8px tall) must be a selection, not a tap
+        val rect = CircleOverlayView.classifyGesture(
+            hasExceededSlop = true,
+            minX = 100f, minY = 500f, maxX = 340f, maxY = 508f,
+            minSelectionPx = 84f, cropPaddingPx = 20f, viewW = 1080f, viewH = 2400f
+        )
+        assertNotNull("Horizontal underline should be classified as a selection", rect)
+        assertEquals(80f, rect!![0], 0.5f)
+        assertEquals(360f, rect[2], 0.5f)
+        assertTrue("Thin underline height should expand to at least minSelectionPx", (rect[3] - rect[1]) >= 84f - 0.5f)
+
+        // Small tap (12x12) returns null -> routes to tap-to-select
+        val tap = CircleOverlayView.classifyGesture(
+            hasExceededSlop = true,
+            minX = 200f, minY = 300f, maxX = 212f, maxY = 312f,
+            minSelectionPx = 84f, cropPaddingPx = 20f, viewW = 1080f, viewH = 2400f
+        )
+        assertNull("Tiny stroke should route to tap-to-select", tap)
+    }
+
+    @Test
+    fun integrationPipeline_syntheticTapToCropToFallbackDispatch_andCancelRecircle() {
+        // 1. Build synthetic 180x390 screen with an embedded textured photo at (20..160, 80..260)
+        val w = 180
+        val h = 390
+        val pixels = IntArray(w * h) { 0xFF121318.toInt() }
+        for (y in 80..260) {
+            for (x in 20..160) {
+                pixels[y * w + x] = (0xFF shl 24) or (((x * 11) and 0xFF) shl 16) or (((y * 7) and 0xFF) shl 8) or 0x55
+            }
+        }
+
+        val gate = CircleLensSession.SessionLaunchGate()
+        val dispatched = mutableListOf<String>()
+
+        // Session 1: Tap on embedded image -> detect -> crop bounds -> cancel BEFORE dispatch
+        gate.beginSession()
+        val token1 = gate.acquireToken()
+        val norm = TapObjectDetector.detectBoundsFromPixels(pixels, w, h, sx = 90, sy = 170)
+        assertNotNull(norm)
+        val crop1 = CircleLensSession.computeCropBounds(
+            norm!![0] * 1080f, norm[1] * 2340f, norm[2] * 1080f, norm[3] * 2340f,
+            viewW = 1080, viewH = 2340, bmpW = 1080, bmpH = 2340
+        )
+        assertNotNull(crop1)
+
+        // User cancels before fake dispatcher runs
+        gate.cancelActive()
+        if (gate.tryCommitLaunch(token1)) {
+            LensLauncher.tryLaunchCandidates(listOf("lens_primary", "lens_pkg")) { dispatched.add(it) }
+        }
+        assertTrue("Cancelled session must never dispatch search", dispatched.isEmpty())
+
+        // Session 2 (Recircle): Underline gesture -> crop -> primary fails -> fallback succeeds
+        gate.beginSession()
+        val token2 = gate.acquireToken()
+        val sel = CircleOverlayView.classifyGesture(
+            hasExceededSlop = true,
+            minX = 120f, minY = 600f, maxX = 620f, maxY = 610f,
+            minSelectionPx = 84f, cropPaddingPx = 24f, viewW = 1080f, viewH = 2340f
+        )
+        assertNotNull(sel)
+        val crop2 = CircleLensSession.computeCropBounds(
+            sel!![0], sel[1], sel[2], sel[3],
+            viewW = 1080, viewH = 2340, bmpW = 1080, bmpH = 2340
+        )
+        assertNotNull(crop2)
+        assertTrue(gate.tryCommitLaunch(token2))
+        val ok = LensLauncher.tryLaunchCandidates(listOf("direct_lens_fail", "google_app_ok", "chooser")) { target ->
+            if (target == "direct_lens_fail") throw SecurityException("stub")
+            dispatched.add(target)
+        }
+        assertTrue("Fallback target should succeed", ok)
+        assertEquals(listOf("google_app_ok"), dispatched)
     }
 }

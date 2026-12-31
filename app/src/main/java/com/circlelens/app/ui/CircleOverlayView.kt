@@ -423,7 +423,18 @@ class CircleOverlayView(
 
         val selW = maxX - minX
         val selH = maxY - minY
-        if (!hasExceededSlop || selW < minSelectionPx || selH < minSelectionPx) {
+        val classified = classifyGesture(
+            hasExceededSlop = hasExceededSlop,
+            minX = minX,
+            minY = minY,
+            maxX = maxX,
+            maxY = maxY,
+            minSelectionPx = minSelectionPx,
+            cropPaddingPx = cropPaddingPx,
+            viewW = width.toFloat(),
+            viewH = height.toFloat()
+        )
+        if (classified == null) {
             // Tap-to-select: check AssistStructure on UI thread (zero bitmap copy), else hand off to ioExecutor
             val candidateRect = TapObjectDetector.findCandidateAt(x, y, assistCandidates)
             strokePath.reset()
@@ -447,12 +458,7 @@ class CircleOverlayView(
             return
         }
 
-        selectionRect.set(
-            max(0f, minX - cropPaddingPx),
-            max(0f, minY - cropPaddingPx),
-            min(width.toFloat(), maxX + cropPaddingPx),
-            min(height.toFloat(), maxY + cropPaddingPx)
-        )
+        selectionRect.set(classified[0], classified[1], classified[2], classified[3])
         precomputeSelectionPaths(selectionRect)
         isFinalized = true
         startSpotlightAnimation()
@@ -498,6 +504,52 @@ class CircleOverlayView(
     }
 
     companion object {
+        /**
+         * Pure JVM-testable gesture classifier.
+         * Returns FloatArray(left, top, right, bottom) for circle/highlight/underline selections,
+         * or null when the gesture is a tap (both dimensions below minSelectionPx or within touch slop).
+         */
+        internal fun classifyGesture(
+            hasExceededSlop: Boolean,
+            minX: Float,
+            minY: Float,
+            maxX: Float,
+            maxY: Float,
+            minSelectionPx: Float,
+            cropPaddingPx: Float,
+            viewW: Float,
+            viewH: Float
+        ): FloatArray? {
+            if (!hasExceededSlop) return null
+            val selW = maxX - minX
+            val selH = maxY - minY
+            if (selW < minSelectionPx && selH < minSelectionPx) return null
+
+            var l = minX - cropPaddingPx
+            var r = maxX + cropPaddingPx
+            var t = minY - cropPaddingPx
+            var b = maxY + cropPaddingPx
+
+            // Expand thin underline/highlight strokes so text lines have clean vertical/horizontal context
+            if (r - l < minSelectionPx) {
+                val cx = (l + r) * 0.5f
+                l = cx - minSelectionPx * 0.5f
+                r = cx + minSelectionPx * 0.5f
+            }
+            if (b - t < minSelectionPx) {
+                val cy = (t + b) * 0.5f
+                t = cy - minSelectionPx * 0.5f
+                b = cy + minSelectionPx * 0.5f
+            }
+
+            return floatArrayOf(
+                l.coerceIn(0f, viewW),
+                t.coerceIn(0f, viewH),
+                r.coerceIn(0f, viewW),
+                b.coerceIn(0f, viewH)
+            )
+        }
+
         // Authentic one-shot GPU AGSL starter bloom: lush teal-emerald aura rises from bottom
         // corners along left & right edges, then settles to a quiet resting edge glow.
         private const val AGSL_STARTER_BLOOM = """
