@@ -188,14 +188,19 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
         val cropH = bounds[3]
         val (targetW, targetH) = LensLauncher.computeScaledDimensions(cropW, cropH)
         val out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        canvas.drawBitmap(
-            softwareBmp,
-            Rect(left, top, left + cropW, top + cropH),
-            Rect(0, 0, targetW, targetH),
-            cropFilterPaint
-        )
-        return out
+        return try {
+            val canvas = Canvas(out)
+            canvas.drawBitmap(
+                softwareBmp,
+                Rect(left, top, left + cropW, top + cropH),
+                Rect(0, 0, targetW, targetH),
+                cropFilterPaint
+            )
+            out
+        } catch (t: Throwable) {
+            if (!out.isRecycled) out.recycle()
+            throw t
+        }
     }
 
     private fun recycleBitmap(bitmap: Bitmap) {
