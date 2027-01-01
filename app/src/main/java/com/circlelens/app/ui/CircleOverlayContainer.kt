@@ -189,23 +189,19 @@ class CircleOverlayContainer(
             }
         )
 
-        // Minimal in-place local crop preview bottom sheet (lives inside VoiceInteractionSession)
+        // True floating bottom window (rounded all 4 corners, floats above nav bar, compact layout)
         val sheetBg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadii = floatArrayOf(
-                24f * density, 24f * density,
-                24f * density, 24f * density,
-                0f, 0f, 0f, 0f
-            )
-            setColor(Color.parseColor("#F212151B"))
-            setStroke(px(1), Color.parseColor("#24FFFFFF"))
+            cornerRadius = 26f * density
+            setColor(Color.parseColor("#EB11141B"))
+            setStroke(px(1), Color.parseColor("#26FFFFFF"))
         }
         previewSheet = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = sheetBg
-            elevation = 14f * density
+            elevation = 16f * density
             visibility = View.GONE
-            setPadding(px(20), px(10), px(20), px(24))
+            setPadding(px(16), px(10), px(16), px(16))
         }
 
         // Centered drag handle pill
@@ -213,86 +209,70 @@ class CircleOverlayContainer(
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = 2f * density
-                setColor(Color.parseColor("#55FFFFFF"))
+                setColor(Color.parseColor("#4DFFFFFF"))
             }
         }
         previewSheet.addView(
             dragHandle,
-            LinearLayout.LayoutParams(px(36), px(4)).apply {
+            LinearLayout.LayoutParams(px(34), px(4)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
                 bottomMargin = px(12)
             }
         )
 
-        // Compact header: explicit "Local crop preview" label + Recircle action
-        val headerRow = FrameLayout(context).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = px(12)
-            }
+        // Compact horizontal body: rounded crop thumbnail on left + controls on right
+        val bodyRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        val previewLabel = TextView(context).apply {
-            text = "Local crop preview · Swipe down to close"
-            textSize = 12f
-            setTextColor(Color.parseColor("#9AA0A6"))
-        }
-        headerRow.addView(
-            previewLabel,
-            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.START or Gravity.CENTER_VERTICAL)
-        )
-        recircleBtn = TextView(context).apply {
-            text = "Recircle"
-            textSize = 13f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(Color.parseColor("#99F6E4"))
-            setPadding(px(10), px(6), px(10), px(6))
-            setOnClickListener {
-                sheetCancellation.recircle {
-                    hidePreviewSheet()
-                    overlayView.resetSelectionForRecircle()
-                    showDock(animated = true)
-                }
-            }
-        }
-        headerRow.addView(
-            recircleBtn,
-            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL)
-        )
-        previewSheet.addView(headerRow)
 
-        // Cropped image preview container
         previewImage = ImageView(context).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            adjustViewBounds = true
+            scaleType = ImageView.ScaleType.CENTER_CROP
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#1C2028"))
                 cornerRadius = 14f * density
             }
-            setPadding(px(6), px(6), px(6), px(6))
+            clipToOutline = true
+            setPadding(px(2), px(2), px(2), px(2))
             contentDescription = "Cropped selection preview"
         }
-        previewSheet.addView(
+        bodyRow.addView(
             previewImage,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, px(156)).apply {
-                bottomMargin = px(14)
+            LinearLayout.LayoutParams(px(80), px(80)).apply {
+                marginEnd = px(14)
             }
         )
 
-        // Explicit "Open in Lens" button — external search ONLY launches when user taps this
+        val rightCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val previewLabel = TextView(context).apply {
+            text = "Local crop preview · Swipe down to close"
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#9AA0A6"))
+            setPadding(0, 0, 0, px(10))
+        }
+        rightCol.addView(previewLabel)
+
+        val actionsRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
         val lensBtnBg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = 22f * density
+            cornerRadius = 20f * density
             setColor(Color.parseColor("#2DD4BF"))
         }
         openInLensBtn = TextView(context).apply {
             text = "Open in Lens"
-            textSize = 14.5f
+            textSize = 13.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(Color.parseColor("#0B1314"))
             gravity = Gravity.CENTER
-            setPadding(px(20), px(12), px(20), px(12))
+            setPadding(px(16), px(9), px(16), px(9))
             background = RippleDrawable(
                 ColorStateList.valueOf(Color.parseColor("#33000000")),
                 lensBtnBg,
@@ -310,10 +290,42 @@ class CircleOverlayContainer(
                 action(owned)
             }
         }
-        previewSheet.addView(
+        actionsRow.addView(
             openInLensBtn,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = px(8)
+            }
         )
+
+        val recircleBg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 20f * density
+            setColor(Color.parseColor("#1AFFFFFF"))
+        }
+        recircleBtn = TextView(context).apply {
+            text = "Recircle"
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(Color.parseColor("#E2E8F0"))
+            gravity = Gravity.CENTER
+            setPadding(px(14), px(9), px(14), px(9))
+            background = RippleDrawable(
+                ColorStateList.valueOf(Color.parseColor("#33FFFFFF")),
+                recircleBg,
+                null
+            )
+            setOnClickListener {
+                sheetCancellation.recircle {
+                    hidePreviewSheet()
+                    overlayView.resetSelectionForRecircle()
+                    showDock(animated = true)
+                }
+            }
+        }
+        actionsRow.addView(recircleBtn)
+        rightCol.addView(actionsRow)
+        bodyRow.addView(rightCol)
+        previewSheet.addView(bodyRow)
 
         // Finger-following vertical swipe-down dismissal on the sheet
         previewSheet.setOnTouchListener { v, event ->
@@ -372,7 +384,11 @@ class CircleOverlayContainer(
 
         addView(
             previewSheet,
-            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM)
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
+                marginStart = px(12)
+                marginEnd = px(12)
+                bottomMargin = px(20)
+            }
         )
 
         // Respect system bars & display cutouts on all DPIs
@@ -387,7 +403,11 @@ class CircleOverlayContainer(
             (bottomDock.layoutParams as LayoutParams).apply {
                 bottomMargin = max(bars.bottom, px(16)) + px(18)
             }
-            previewSheet.setPadding(px(20), px(10), px(20), max(bars.bottom, px(16)) + px(14))
+            (previewSheet.layoutParams as LayoutParams).apply {
+                marginStart = bars.left + px(12)
+                marginEnd = bars.right + px(12)
+                bottomMargin = max(bars.bottom, px(12)) + px(14)
+            }
             requestLayout()
             insets
         }
@@ -453,7 +473,34 @@ class CircleOverlayContainer(
         previewOwnership.discard { if (!it.isRecycled) it.recycle() }
     }
 
+    fun animateDismiss(onComplete: () -> Unit) {
+        animate().cancel()
+        previewSheet.animate().cancel()
+        bottomDock.animate().cancel()
+        closeButton.animate().cancel()
+
+        if (previewSheet.visibility == View.VISIBLE) {
+            previewSheet.animate()
+                .translationY(previewSheet.height.toFloat() + px(32))
+                .alpha(0f)
+                .setDuration(120L)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        }
+        animate()
+            .alpha(0f)
+            .setDuration(120L)
+            .setInterpolator(DecelerateInterpolator())
+            .withEndAction {
+                alpha = 1f
+                onComplete()
+            }
+            .start()
+    }
+
     fun clear() {
+        animate().cancel()
+        alpha = 1f
         bottomDock.animate().cancel()
         closeButton.animate().cancel()
         hidePreviewSheet()

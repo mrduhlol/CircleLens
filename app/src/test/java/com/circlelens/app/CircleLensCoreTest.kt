@@ -335,4 +335,15 @@ class CircleLensCoreTest {
         assertEquals(listOf("google_lens"), launched)
         assertFalse("Second tap on Open in Lens must not duplicate launch", gate.tryCommitLaunch(token2))
     }
+
+    @Test
+    fun stageTimings_measuresSyntheticPipelineLatencies() {
+        val timings = CircleLensSession.StageTimings()
+        timings.reset(nowNs = 1_000_000L)
+        timings.selectionCompleteNs = 5_000_000L
+        timings.cropReadyNs = 8_500_000L
+        timings.sheetVisibleNs = 10_000_000L
+        assertEquals(3.5, timings.cropLatencyMs(), 0.001)
+        assertEquals(5.0, timings.sheetLatencyMs(), 0.001)
+    }
 }

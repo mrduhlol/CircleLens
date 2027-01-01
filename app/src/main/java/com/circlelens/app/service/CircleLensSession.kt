@@ -48,6 +48,8 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
             setDecorFitsSystemWindows(false)
+            // Prevent Android from playing a full-screen Activity/app-switch animation on dismiss
+            setWindowAnimations(0)
         }
     }
 
@@ -257,28 +259,76 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
     }
 
     override fun onBackPressed() {
-        windUp()
+        windUpAnimated()
     }
 
     override fun onHide() {
         super.onHide()
         launchGate.cancelActive()
+        mainHandler.removeCallbacksAndMessages(null)
         overlayView?.clear()
     }
 
     override fun onDestroy() {
         isDestroyed = true
         launchGate.cancelActive()
+        mainHandler.removeCallbacksAndMessages(null)
         overlayView?.clear()
         overlayView = null
         ioExecutor.shutdown()
         super.onDestroy()
     }
 
+    private fun windUpAnimated() {
+        launchGate.cancelActive()
+        mainHandler.removeCallbacksAndMessages(null)
+        val view = overlayView
+        if (view != null && !isDestroyed) {
+            view.animateDismiss {
+                if (!isDestroyed) {
+                    view.clear()
+                    finish()
+                }
+            }
+        } else {
+            finish()
+        }
+    }
+
     private fun windUp() {
         launchGate.cancelActive()
+        mainHandler.removeCallbacksAndMessages(null)
         overlayView?.clear()
         finish()
+    }
+
+    /**
+     * Lightweight, zero-allocation stage timer for profiling trigger -> selection -> crop -> sheet -> export.
+     */
+    internal class StageTimings {
+        @Volatile var overlayShownNs: Long = 0L
+        @Volatile var selectionCompleteNs: Long = 0L
+        @Volatile var cropReadyNs: Long = 0L
+        @Volatile var sheetVisibleNs: Long = 0L
+        @Volatile var exportReadyNs: Long = 0L
+
+        fun reset(nowNs: Long = System.nanoTime()) {
+            overlayShownNs = nowNs
+            selectionCompleteNs = 0L
+            cropReadyNs = 0L
+            sheetVisibleNs = 0L
+            exportReadyNs = 0L
+        }
+
+        fun cropLatencyMs(): Double =
+            if (cropReadyNs > selectionCompleteNs && selectionCompleteNs > 0L)
+                (cropReadyNs - selectionCompleteNs) / 1_000_000.0
+            else 0.0
+
+        fun sheetLatencyMs(): Double =
+            if (sheetVisibleNs > selectionCompleteNs && selectionCompleteNs > 0L)
+                (sheetVisibleNs - selectionCompleteNs) / 1_000_000.0
+            else 0.0
     }
 
     companion object {

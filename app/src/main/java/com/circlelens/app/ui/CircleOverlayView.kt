@@ -105,19 +105,19 @@ class CircleOverlayView(
         strokeJoin = Paint.Join.ROUND
     }
 
-    // Restrained, silky 2-layer luminous white stroke (no clunky thick trail or fingertip blob)
+    // Ultra-clean, thin, fluid 2-layer luminous white stroke
     private val strokeAuraPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(56, 165, 243, 252) // subtle 22% ice-cyan optical aura
+        color = Color.argb(50, 165, 243, 252) // subtle 20% ice-cyan optical aura
         style = Paint.Style.STROKE
-        strokeWidth = 6.5f * density
+        strokeWidth = 5.5f * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
 
     private val strokeCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(248, 255, 255, 255)
+        color = Color.argb(250, 255, 255, 255)
         style = Paint.Style.STROKE
-        strokeWidth = 3.0f * density
+        strokeWidth = 2.6f * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
