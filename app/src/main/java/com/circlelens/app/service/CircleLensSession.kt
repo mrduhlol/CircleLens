@@ -2,6 +2,9 @@ package com.circlelens.app.service
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Bundle
 import android.os.Handler
@@ -35,6 +38,8 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
     @Volatile
     private var isDestroyed = false
     private val launchGate = SessionLaunchGate()
+    internal val stageTimings = StageTimings()
+    private val cropFilterPaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
     override fun onCreate() {
         super.onCreate()
@@ -58,6 +63,7 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
             context = context,
             onSelectionReady = { request ->
                 if (isDestroyed || ioExecutor.isShutdown) return@CircleOverlayContainer
+                stageTimings.selectionCompleteNs = System.nanoTime()
                 val token = launchGate.acquireToken()
                 val inPlacePreview = LensLauncher.isInPlacePreviewEnabled(context)
                 ioExecutor.execute {
@@ -85,6 +91,7 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
                                 cropped = preview,
                                 onOpenInLens = { ownedBitmap -> exportExplicitly(ownedBitmap, token) }
                             )
+                            stageTimings.sheetVisibleNs = System.nanoTime()
                         } else {
                             if (result.candidates.isEmpty()) {
                                 showSelectionError()
@@ -151,17 +158,14 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
             ) ?: return SelectionOutcome(null, emptyList())
 
             if (!launchGate.isTokenCurrent(token)) return SelectionOutcome(null, emptyList())
-            cropped = Bitmap.createBitmap(softwareBmp, bounds[0], bounds[1], bounds[2], bounds[3])
+            cropped = cropAndScale(softwareBmp, bounds)
+            stageTimings.cropReadyNs = System.nanoTime()
             val crop = cropped ?: return SelectionOutcome(null, emptyList())
             routeSelection(
                 inPlacePreview = keepPreviewBitmap,
                 createPreview = {
-                    // Independent ownership without a second copy unless createBitmap returned its input.
-                    ownedPreview = if (crop === rawBmp || crop === softwareBmp) {
-                        crop.copy(Bitmap.Config.ARGB_8888, false)
-                    } else {
-                        crop.also { cropped = null }
-                    }
+                    // cropAndScale always returns an independent owned bitmap (<= 1080px).
+                    ownedPreview = crop.also { cropped = null }
                     ownedPreview
                 },
                 prepareExternal = { prepareExternal(crop, token) }
@@ -177,6 +181,23 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
         }
     }
 
+    private fun cropAndScale(softwareBmp: Bitmap, bounds: IntArray): Bitmap? {
+        val left = bounds[0]
+        val top = bounds[1]
+        val cropW = bounds[2]
+        val cropH = bounds[3]
+        val (targetW, targetH) = LensLauncher.computeScaledDimensions(cropW, cropH)
+        val out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawBitmap(
+            softwareBmp,
+            Rect(left, top, left + cropW, top + cropH),
+            Rect(0, 0, targetW, targetH),
+            cropFilterPaint
+        )
+        return out
+    }
+
     private fun recycleBitmap(bitmap: Bitmap) {
         if (!bitmap.isRecycled) bitmap.recycle()
     }
@@ -190,7 +211,9 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
         if (isDestroyed || !launchGate.isTokenCurrent(token)) return emptyList()
         val uri = LensLauncher.writeTempCrop(context, bitmap) ?: return emptyList()
         if (isDestroyed || !launchGate.isTokenCurrent(token)) return emptyList()
-        return LensLauncher.resolveCandidateIntents(context, uri)
+        val candidates = LensLauncher.resolveCandidateIntents(context, uri)
+        stageTimings.exportReadyNs = System.nanoTime()
+        return candidates
     }
 
     /** The preview sheet passes ownership on the explicit button tap. Only this worker recycles it. */
@@ -226,6 +249,7 @@ class CircleLensSession(context: Context) : VoiceInteractionSession(context) {
 
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
+        stageTimings.reset()
         launchGate.beginSession()
         // Never block main thread with disk I/O during overlay launch
     }

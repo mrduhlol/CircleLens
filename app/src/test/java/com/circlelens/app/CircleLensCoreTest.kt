@@ -346,4 +346,30 @@ class CircleLensCoreTest {
         assertEquals(3.5, timings.cropLatencyMs(), 0.001)
         assertEquals(5.0, timings.sheetLatencyMs(), 0.001)
     }
+
+    @Test
+    fun singlePassCropScale_reducesFullScreenAllocationAndAvoidsSecondScale() {
+        // Small crop (200x200): stays 1:1
+        val (sw, sh) = LensLauncher.computeScaledDimensions(200, 200)
+        assertEquals(200, sw)
+        assertEquals(200, sh)
+
+        // Medium crop (720x900): stays 1:1
+        val (mw, mh) = LensLauncher.computeScaledDimensions(720, 900)
+        assertEquals(720, mw)
+        assertEquals(900, mh)
+
+        // Full-screen QHD+ crop (1440x3120): single-pass scales to 498x1080 (~88% fewer bytes)
+        val (fw, fh) = LensLauncher.computeScaledDimensions(1440, 3120)
+        assertEquals(498, fw)
+        assertEquals(1080, fh)
+        val rawBytes = 1440L * 3120L * 4L
+        val scaledBytes = fw.toLong() * fh.toLong() * 4L
+        assertTrue("Expected >85% memory reduction on QHD+ full-screen crop", scaledBytes < rawBytes * 0.15)
+
+        // Passing already-scaled bitmap to writeTempCrop's computeScaledDimensions is a no-op (zero 2nd scale)
+        val (fw2, fh2) = LensLauncher.computeScaledDimensions(fw, fh)
+        assertEquals(fw, fw2)
+        assertEquals(fh, fh2)
+    }
 }
